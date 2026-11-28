@@ -34,8 +34,11 @@ Boxwell gives you **one interface**, lets you **switch or mix providers with one
 
 ## Install
 
+> Boxwell is **not on npm yet** — install it straight from GitHub (it builds itself on install).
+> Once it is published, `github:0xkaushik-ai/boxwell` becomes just `boxwell` everywhere below.
+
 ```bash
-npm install boxwell
+npm install github:0xkaushik-ai/boxwell
 # cloud providers are optional peer dependencies — install the ones you use:
 npm install e2b              # for E2BProvider
 npm install @daytonaio/sdk   # for DaytonaProvider
@@ -152,7 +155,7 @@ Background processes, file listing and port waiting are implemented once on top 
 
 ```bash
 # Claude Code
-claude mcp add boxwell -- npx -y -p boxwell boxwell-mcp
+claude mcp add boxwell -- npx -y -p github:0xkaushik-ai/boxwell boxwell-mcp
 ```
 
 ```json
@@ -160,7 +163,7 @@ claude mcp add boxwell -- npx -y -p boxwell boxwell-mcp
   "mcpServers": {
     "boxwell": {
       "command": "npx",
-      "args": ["-y", "-p", "boxwell", "boxwell-mcp"],
+      "args": ["-y", "-p", "github:0xkaushik-ai/boxwell", "boxwell-mcp"],
       "env": { "BOXWELL_PROVIDERS": "docker", "E2B_API_KEY": "…" }
     }
   }
@@ -179,7 +182,7 @@ claude mcp add boxwell -- npx -y -p boxwell boxwell-mcp
 ## Benchmarks
 
 ```bash
-npx -p boxwell boxwell-bench --providers docker,e2b --iterations 10
+npx -p github:0xkaushik-ai/boxwell boxwell-bench --providers docker,e2b --iterations 10
 ```
 
 Measures create, first/warm exec, file round-trip, destroy and **time to first output** (p50/p90), success rate and estimated cost,
