@@ -24,7 +24,7 @@
 | 8 | Pause / resume | ⏸️ Waits for the live gate (needs keys) |
 | 9 | MCP server | ✅ Done (2026-11-28) — verified over stdio with real Docker |
 | 10 | Benchmark harness | ✅ Done (2026-11-28) — Docker baseline measured; cloud numbers wait for keys |
-| 11 | Packaging (README, CI, npm) | ✅ Ready to publish (2026-11-28) — not yet pushed to GitHub or published to npm |
+| 11 | Packaging (README, CI, npm) | ✅ On GitHub (public, CI green) — npm publish ⏸️ paused: npm account needs 2FA (2026-11-28) |
 | 12 | 3rd provider | ⬜ |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ |
 
@@ -65,7 +65,7 @@
 | Open source vs closed | Open source (MIT or Apache-2.0) | ✅ **MIT** (2026-11-28) |
 | Name availability (`boxwell` on npm / GitHub) | Check before publishing | ✅ npm: `boxwell` not taken (404 on 2026-11-28); final say at first publish |
 | First target user | Individual agent developers (simplest to reach) | ❓ |
-| GitHub repo location | Needed for CI + publishing | ✅ Personal account: `github.com/0xkaushik-ai/boxwell` (repo not created yet) |
+| GitHub repo location | Needed for CI + publishing | ✅ Personal account: `github.com/0xkaushik-ai/boxwell` (public, created 2026-11-28) |
 | MCP packaging | One package vs split | ✅ **One package** (`boxwell` ships both binaries) |
 
 ---
@@ -332,6 +332,9 @@ real Docker run at 100% success. Full suite **74 passed, 4 skipped**, stable, no
 - Local `npm publish --dry-run` ✅: `boxwell@0.1.0`, 30 files, 30 kB; `prepublishOnly` (typecheck + 74 tests + build) passes. Only npm auth missing.
 - Status: user is **not logged in to npm**; repo has **no secrets** yet. Waiting for the user to create an npm token and add it with
   `gh secret set NPM_TOKEN` (token must never be pasted into chat). Then: confirm → create release `v0.1.0` → watch publish workflow.
+- **Update (2026-11-28): paused by the user.** `npm login` now works (user `kaushikraj`), but `npm publish` → E403: the npm account has
+  no 2FA, which npm requires to publish. Nothing was published; `0.1.0` is unused. To resume: enable 2FA (authenticator app) on npmjs.com,
+  then `npm publish --access public --otp=<code>`; afterwards tag/release `v0.1.0` without re-triggering publish.yml.
 - After the first publish: enable trusted publishing for `0xkaushik-ai/boxwell` / `publish.yml` on npmjs.com, then delete the `NPM_TOKEN` secret.
 
 ---
