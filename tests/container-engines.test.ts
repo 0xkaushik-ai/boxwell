@@ -138,7 +138,7 @@ describe("PodmanProvider (fake podman CLI)", () => {
     const p = new PodmanProvider({ podmanPath: cli.bin });
     const images = ["alpine:3", "python:3.12-alpine", "user/img:1", "ghcr.io/org/img:2", "localhost/mine", "registry:5000/x"];
     for (const image of images) await p.create({ image, timeoutSec: 60 });
-    const used = cli.calls().map((a) => a[a.length - 3]);
+    const used = cli.calls().filter((a) => a[0] === "run").map((a) => a[a.length - 3]);
     expect(used).toEqual([
       "docker.io/library/alpine:3", "docker.io/library/python:3.12-alpine", "docker.io/user/img:1",
       "ghcr.io/org/img:2", "localhost/mine", "registry:5000/x",
@@ -154,6 +154,16 @@ describe("PodmanProvider (fake podman CLI)", () => {
     for (const call of cli.calls()) expect(call.slice(0, 2)).toEqual(["--runtime", "runsc"]);
     expect(cli.calls()[0].slice(2)).not.toContain("--runtime"); // not repeated as a `run` flag
     expect(cli.calls()[0][2]).toBe("run");
+  });
+
+  it("makes / writable after create (podman mounts it 0555), and cleans up if that fails", async () => {
+    const ok = fakeCli([{ match: "^run ", stdout: "box1\n" }]);
+    await new PodmanProvider({ podmanPath: ok.bin }).create();
+    expect(ok.calls()[1]).toEqual(["exec", "box1", "chmod", "755", "/"]);
+
+    const bad = fakeCli([{ match: "^run ", stdout: "box2\n" }, { match: "^exec ", code: 1, stderr: "chmod: /: Operation not permitted\n" }]);
+    await expect(new PodmanProvider({ podmanPath: bad.bin }).create()).rejects.toThrow(/could not make \/ writable/);
+    expect(bad.calls()[2]).toEqual(["rm", "-f", "box2"]);
   });
 
   it("tells podman's own errors apart from the command's exit code", async () => {

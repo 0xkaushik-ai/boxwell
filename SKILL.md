@@ -363,6 +363,10 @@ Why: a real 2nd/3rd provider **without API keys or cost**, and a fix for "plain 
 - ⚠️ **Not verified on real gVisor/Podman** — neither is installed and there is no passwordless sudo. To verify:
   `sudo apt install podman`; install runsc (gvisor.dev) + `sudo runsc install && sudo systemctl restart docker`; then `npm test`.
   Open questions to check then: `waitForPort` (/proc/net/tcp) under gVisor; rootless Podman `--pids-limit`/`--memory` (needs cgroup v2 delegation).
+- **Update (2026-11-28): Podman verified on real Podman in GitHub CI** (ubuntu runners ship rootless Podman, overlay driver) — the
+  conformance suite runs there automatically. It found one bug: Podman mounts `/` as **0555**, so with `--cap-drop ALL` root can't
+  `mkdir /work` (Docker uses 0755). Fix: `PodmanProvider.create()` runs `chmod 755 /` (root owns `/`; no capability needed) instead of
+  re-adding CAP_DAC_OVERRIDE. Diagnosed via a throwaway draft PR #1 (closed, branch deleted). gVisor is still unverified.
 
 ---
 

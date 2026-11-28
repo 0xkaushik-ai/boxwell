@@ -340,6 +340,21 @@ export class PodmanProvider extends DockerProvider {
   }
 
   /**
+   * Podman mounts the root filesystem as `/` mode 0555 (Docker: 0755). With every capability dropped,
+   * root then cannot create top-level directories such as /work. Root owns `/`, and an owner may chmod
+   * without any capability, so restore Docker's 0755 instead of giving back CAP_DAC_OVERRIDE.
+   */
+  override async create(opts: CreateOptions = {}): Promise<SandboxInfo> {
+    const info = await super.create(opts);
+    const res = await this.run(["exec", info.id, "chmod", "755", "/"]);
+    if (res.code !== 0) {
+      await this.destroy(info.id).catch(() => {});
+      throw this.toError("create failed: could not make / writable", res.stderr);
+    }
+    return info;
+  }
+
+  /**
    * Podman refuses ambiguous short names without a TTY unless registries.conf is set up.
    * Qualify them the way Docker would, so `image: "python:3.12-alpine"` works on both.
    */
