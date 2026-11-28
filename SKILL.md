@@ -305,9 +305,9 @@ real Docker run at 100% success. Full suite **74 passed, 4 skipped**, stable, no
 - `LICENSE` (MIT), `README.md` (pitch, install, provider matrix with **honest verification status**, routing, sandbox API, MCP setup,
   benchmarks, security note on Docker, development, roadmap), `CHANGELOG.md` (0.1.0).
 - `package.json` publish metadata: description, keywords, license, author, repository/homepage/bugs, `exports` map,
-  `files` whitelist (`dist`, README, LICENSE, CHANGELOG), `engines: node >=20`, `sideEffects: false`,
+  `files` whitelist (`dist`, README, LICENSE, CHANGELOG), `engines: node >=22`, `sideEffects: false`,
   clean `build`, and `prepublishOnly` = typecheck + test + build.
-- `.github/workflows/ci.yml` — Node 20 / 22 / 24 matrix: `npm ci` → typecheck → test (Docker + MCP e2e run on the runner;
+- `.github/workflows/ci.yml` — Node 22 / 24 matrix: `npm ci` → typecheck → test (Docker + MCP e2e run on the runner;
   live cloud tests run only if `E2B_API_KEY` / `DAYTONA_API_KEY` secrets exist) → build → `npm pack --dry-run`.
 - `.github/workflows/publish.yml` — on GitHub release: checks tag == package version, `npm publish --provenance --access public`
   (needs an `NPM_TOKEN` secret or npm trusted publishing).
@@ -318,11 +318,12 @@ real Docker run at 100% success. Full suite **74 passed, 4 skipped**, stable, no
   `npx boxwell-mcp` serves 13 tools, `npx boxwell-bench` runs.
 - Full suite still **74 passed, 4 skipped**; workflow YAML parses.
 
-**Not verified**
-- CI has not run on GitHub yet (no repo). Node 20/22 compatibility is claimed via `engines` but only tested locally on Node 26 — CI will confirm.
+**Published to GitHub (2026-11-28):** public repo https://github.com/0xkaushik-ai/boxwell, default branch `main`.
+- First CI run: Node 22 ✅, Node 24 ✅, **Node 20 ❌** — Vitest 5 requires Node ≥ 22.12 (`Map.groupBy` missing on 20) and
+  **Node 20 is end-of-life (2026-04-30)**. Decision: **dropped Node 20** → `engines: >=22`, CI matrix 22 / 24, README updated.
 
 **To publish (needs you)**
-1. Create the GitHub repo `0xkaushik-ai/boxwell` and push (`main`); watch CI go green.
+1. ~~Create the GitHub repo and push~~ ✅ done.
 2. Add `NPM_TOKEN` (npm automation token) as a repo secret, or configure npm trusted publishing.
 3. Create release `v0.1.0` → the publish workflow ships it to npm.
 

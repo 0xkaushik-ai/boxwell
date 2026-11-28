@@ -41,7 +41,7 @@ npm install e2b              # for E2BProvider
 npm install @daytonaio/sdk   # for DaytonaProvider
 ```
 
-Requires Node.js ≥ 20. The Docker provider needs a running Docker daemon.
+Requires Node.js ≥ 22. The Docker provider needs a running Docker daemon.
 
 ## Providers
 
