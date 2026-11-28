@@ -23,7 +23,7 @@
 | 7 | Core agent features | ✅ Done (2026-11-28) — Docker verified; E2B/Daytona parts unverified live |
 | 8 | Pause / resume | ⏸️ Waits for the live gate (needs keys) |
 | 9 | MCP server | ✅ Done (2026-11-28) — verified over stdio with real Docker |
-| 10 | Benchmark harness | ⬜ |
+| 10 | Benchmark harness | ✅ Done (2026-11-28) — Docker baseline measured; cloud numbers wait for keys |
 | 11 | Packaging (README, CI, npm) | ⬜ Needs open decisions (license, name, GitHub) |
 | 12 | 3rd provider | ⬜ |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ |
@@ -268,14 +268,44 @@ claude mcp add boxwell -- node /home/shiiit/Boxwell/dist/mcp/cli.js
 - MCP SDK + zod are regular dependencies of the core package for now; may split into a separate `boxwell-mcp` package at publish time (Step 11).
 - No MCP resources/prompts yet — tools only. Streaming exec output is not surfaced to the client (returned when the command finishes).
 
+## Step 10 — Benchmark harness ✅
+**Built**
+- `src/bench/bench.ts` — `runBenchmark(providers, opts)` → `BenchReport` (JSON). Per provider and iteration it measures:
+  **create** (cold start), **first exec**, **warm exec**, **file round-trip** (1 KB write + read), **destroy**, and
+  **time to first output** (create start → first command output — what a user actually waits for); plus success rate,
+  up to 5 distinct errors, and estimated $/run when `pricing` is set.
+  - Stats per metric: n, min, **p50**, **p90**, max, mean (nearest-rank percentiles).
+  - Providers are benchmarked **directly, not via the router** (fallback must not mask a slow/failing provider) and **sequentially** (no competition for CPU/network).
+  - **Warm-up runs excluded** (image pulls, connection setup). Every run **validates outputs** (a fast-but-wrong provider counts as a failure).
+  - **Leak-safe:** each sandbox gets a 300 s lifetime by default and is always destroyed, even when an iteration fails.
+  - `toMarkdown(report)` — table sorted by time to first output (ready for README / leaderboard).
+  - `latencyHints(report)` → feeds the router.
+- Router: new `latencyHints` option — a benchmark p50 counts as one prior sample for the **`fastest`** strategy, so it routes well from the very first call.
+- `src/bench/cli.ts` — `npm run bench -- --providers docker,e2b --iterations 10` (also `boxwell-bench` bin). Writes JSON + Markdown to `bench-results/` (git-ignored).
+
+**Docker baseline (2026-11-28, this machine: linux-x64, node 26.5.1, alpine:3, 10 runs, 2 warm-up)** — ms, p50 / p90
+
+| Provider | Success | Time to first output | Create | First exec | Warm exec | File round-trip | Destroy |
+|---|---|---|---|---|---|---|---|
+| docker | 100% (10/10) | 238.6 / 274.7 | 162.6 / 186 | 83.3 / 91 | 59.8 / 81.6 | 83.2 / 148.7 | 70.4 / 78.4 |
+
+**Tests** — `tests/bench.test.ts` (8): percentiles/summary, all phases measured + warm-up excluded, failure recording + no leaks on
+create and mid-run failures, cost estimate, markdown ordering, benchmark → `latencyHints` → router picks the faster provider on call 1,
+real Docker run at 100% success. Full suite **74 passed, 4 skipped**, stable, no leftover containers.
+
+**Known limitations / next**
+- E2B / Daytona numbers need keys — run `npm run bench` once they're in `.env` (part of the live gate).
+- Sequential only; no concurrency/load test yet (e.g. 20 sandboxes at once). Single-machine, single-region numbers — a public leaderboard would need scheduled runs from a fixed location.
+
 ---
 
 ## How to run
 ```bash
 npm install
 npm run typecheck
-npm test        # 66 tests (+4 live cloud tests that run when keys are in .env)
+npm test        # 74 tests (+4 live cloud tests that run when keys are in .env)
 cp .env.example .env   # then add E2B_API_KEY / DAYTONA_API_KEY to run live tests
 npm run demo    # full walkthrough with simulated outage + fallback
 npm run build && node dist/mcp/cli.js   # MCP server over stdio (or: npm run mcp)
+npm run bench -- --providers docker --iterations 10   # benchmark → bench-results/
 ```

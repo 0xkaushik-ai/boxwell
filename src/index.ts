@@ -6,3 +6,5 @@ export * from "./providers/mock.js";
 export * from "./providers/e2b.js";
 export * from "./providers/daytona.js";
 export { createBoxwellMcpServer, type BoxwellMcpOptions } from "./mcp/server.js";
+export { runBenchmark, toMarkdown, latencyHints, summarize, percentile } from "./bench/bench.js";
+export type { BenchReport, BenchOptions, ProviderBenchResult, Stats } from "./bench/bench.js";

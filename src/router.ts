@@ -32,6 +32,11 @@ export interface BoxwellOptions {
   cooldownMs?: number;
   /** Receives every routing/usage event. */
   onEvent?: (e: BoxwellEvent) => void;
+  /**
+   * Prior create latency (ms) per provider, e.g. from a benchmark (`latencyHints(report)`).
+   * Counts as one observed sample for the "fastest" strategy, so routing is good from the first call.
+   */
+  latencyHints?: Record<string, number>;
 }
 
 export interface RouteOptions extends CreateOptions {
@@ -63,6 +68,7 @@ export class Boxwell {
   private readonly fallback: boolean;
   private readonly cooldownMs: number;
   private readonly onEvent?: (e: BoxwellEvent) => void;
+  private readonly latencyHints: Record<string, number>;
   private readonly stats = new Map<string, { creates: number; failures: number; totalCreateMs: number; coolingDownUntil?: number }>();
   private readonly live = new Set<Sandbox>();
   private rr = 0;
@@ -80,6 +86,7 @@ export class Boxwell {
     this.fallback = opts.fallback ?? true;
     this.cooldownMs = opts.cooldownMs ?? 30_000;
     this.onEvent = opts.onEvent;
+    this.latencyHints = opts.latencyHints ?? {};
   }
 
   /** Create a sandbox on the best available provider, falling back on retryable errors. */
@@ -209,10 +216,12 @@ export class Boxwell {
       case "cheapest":
         return stableSort(list, (p) => p.pricing?.usdPerSecond ?? Infinity);
       case "fastest":
-        // Unmeasured providers score 0 so each gets tried (and measured) once.
+        // Hint = one prior sample. Providers with no data at all score 0 so each gets tried (and measured) once.
         return stableSort(list, (p) => {
           const s = this.stats.get(p.name)!;
-          return s.creates ? s.totalCreateMs / s.creates : 0;
+          const hint = this.latencyHints[p.name];
+          const n = s.creates + (hint === undefined ? 0 : 1);
+          return n ? (s.totalCreateMs + (hint ?? 0)) / n : 0;
         });
     }
   }
