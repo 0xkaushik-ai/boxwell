@@ -408,7 +408,7 @@ as soon as you asked for an environment. User chose to keep building without clo
   defaults, network policy), instead of racing on provider count. Every adapter must pass one shared conformance suite against the real backend.
 
 ## Step 14 — Shared conformance suite ✅ (2026-11-28)
-- `tests/conformance.ts` → `runConformance({ label, available, make, setup, timeoutMs, lifetimeSec, ports })`. 19 checks per provider:
+- `tests/conformance.ts` → `runConformance({ label, available, make, setup, timeoutMs, lifetimeSec, ports })`. 15 checks per provider:
   health, lifecycle, exit codes + separate stderr, env/cwd, text/binary files + parent dirs, missing file, streaming, **network off by default**,
   exec timeout → 124, lifetime self-destruct, idempotent destroy, `list()` with metadata, `listFiles`, background process exit code/logs/
   **tree kill**, and a **python dev server reachable from the host** via `getPortUrl`.
@@ -430,7 +430,7 @@ as soon as you asked for an environment. User chose to keep building without clo
 - Ports via `kubectl port-forward` on 127.0.0.1 (works with network off); forwards are killed on destroy and on process exit.
 - RuntimeClass → isolation (`gvisor` → gvisor, `kata*` → microvm); `healthCheck` = `/readyz` + RuntimeClass exists; `list` filters by RuntimeClass.
 
-**Verified** on minikube v1.38 (Kubernetes 1.35, Docker driver, `--cni=calico`): conformance **19/19**. Manual network check:
+**Verified** on minikube v1.38 (Kubernetes 1.35, Docker driver, `--cni=calico`): conformance **15/15** (+ 4 pod-spec unit tests). Manual network check:
 internet pod → public web ✅, DNS ✅, metadata 169.254.169.254 ❌, cluster API ❌, other sandbox ❌; offline pod → everything ❌;
 no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cloud + gVisor/Podman not installed), no leftovers.
 
@@ -439,6 +439,8 @@ no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cl
 - No CI job yet — next: a GitHub Actions job with minikube + Calico running the Kubernetes conformance suite.
 - Exec timeout kills the kubectl client; the remote process keeps running until the sandbox is destroyed (same as Docker).
 - With the default (non-enforcing) CNI, NetworkPolicies are silently ignored — the "network off by default" check catches this.
+- **CI (2026-11-28):** pushed; CI green on Node 22/24. GitHub runners ran conformance **15/15 on Docker and on real Podman**
+  (Podman now verified on the full suite). Kubernetes conformance does not run in CI yet.
 
 ---
 
