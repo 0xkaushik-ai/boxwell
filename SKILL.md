@@ -440,6 +440,11 @@ no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cl
 - With the default (non-enforcing) CNI, NetworkPolicies are silently ignored — the "network off by default" check catches this.
 - **CI (2026-11-28):** pushed; CI green on Node 22/24. GitHub runners ran conformance **15/15 on Docker and on real Podman**
   (Podman now verified on the full suite).
+- **Fix (2026-11-28):** an unreachable cluster ("The connection to the server … was refused", missing context) was classified
+  as fatal, so the router did not fall back. Now retryable (`isRetryableKubectlError`, unit-tested + fallback test). Found by running the
+  README example with the cluster down.
+- **README repositioned (2026-11-28):** "Secure sandboxes for AI agents" (local, self-hosted Kubernetes, cloud); CI badge, 60-second MCP
+  quick start, "What makes it different", provider table with verified vs 🧪 experimental; headline example executed for real.
 - **Kubernetes CI job (2026-11-28):** `.github/workflows/ci.yml` job `kubernetes` installs minikube, starts it with `--cni=calico`,
   waits for calico-node, runs `tests/kubernetes.test.ts` with `BOXWELL_REQUIRE_K8S=1` (a missing cluster **fails** the job instead of
   skipping), and dumps pods/events on failure.

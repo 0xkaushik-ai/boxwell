@@ -1,36 +1,54 @@
 # Boxwell
 
-**OpenRouter for sandboxes.** One API — and one MCP server — in front of many code-execution sandbox providers,
-with capability-aware routing, automatic fallback, usage events and built-in benchmarks.
+[![CI](https://github.com/0xkaushik-ai/boxwell/actions/workflows/ci.yml/badge.svg)](https://github.com/0xkaushik-ai/boxwell/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+**Secure sandboxes for AI agents — on your laptop, your own Kubernetes cluster, or the cloud.**
+
+AI agents write code, and that code has to run somewhere that can't hurt you. Boxwell gives your agent one API (TypeScript SDK or
+MCP server) for isolated sandboxes that are **locked down by default**: no network, no Linux capabilities, no credentials inside,
+and a lifetime enforced outside your process.
+Run them locally with Docker or Podman, self-hosted on Kubernetes, or on cloud providers — and switch with one line.
 
 ```ts
-import { Boxwell, DockerProvider, E2BProvider } from "boxwell";
+import { Boxwell, DockerProvider, KubernetesProvider } from "boxwell";
 
-const bw = new Boxwell({ providers: [new E2BProvider(), new DockerProvider()] });
+const bw = new Boxwell({ providers: [new KubernetesProvider(), new DockerProvider()] });
 
-const box = await bw.create({ preset: "python", timeoutSec: 600 }); // E2B, or Docker if E2B is down
+const box = await bw.create({ preset: "python", timeoutSec: 600 }); // your cluster, or local Docker if it's down
 await box.writeFile("/work/main.py", "print(sum(range(10)))");
 const r = await box.exec("python3 main.py", { cwd: "/work" });
-console.log(r.stdout, r.exitCode, box.provider);           // "45\n" 0 "e2b"
+console.log(r.stdout, r.exitCode, box.provider);                    // "45\n" 0 "kubernetes"
 await box.destroy();
 ```
 
-> **Status: 0.1.0, early.** The core, the Docker adapter and the MCP server are tested end-to-end.
-> The E2B and Daytona adapters are built against their SDK types and tested with fakes, but **not yet verified against the live APIs** — see [Providers](#providers).
+> **Status: 0.1.0, early but tested.** Docker, Podman and Kubernetes pass the same 15-check conformance suite against the real
+> engines on every push (CI). gVisor, E2B and Daytona are built but **not yet verified** against real engines/APIs — see [Providers](#providers).
 
 ---
 
-## Why
+## Quick start: give your agent a sandbox (60 seconds)
 
-AI agents need somewhere safe to run the code they write. Every sandbox vendor has its own SDK, limits, pricing and outages.
-Boxwell gives you **one interface**, lets you **switch or mix providers with one line**, and keeps your agent running when a provider fails.
+Needs Node.js ≥ 22 and Docker running. Add the MCP server to Claude Code:
 
-| Without Boxwell | With Boxwell |
+```bash
+claude mcp add boxwell -- npx -y -p github:0xkaushik-ai/boxwell boxwell-mcp
+```
+
+Then ask Claude to *"create a python sandbox, write a script that prints the first 20 primes and run it"*. Every sandbox it creates
+has no network unless it asks for one, and is destroyed when the session ends. Works the same in Cursor, Claude Desktop and any
+other MCP client — see [MCP server](#mcp-server).
+
+## What makes it different
+
+| | |
 |---|---|
-| One SDK per vendor | One API (TypeScript SDK or MCP) |
-| Locked in to one vendor | Change provider by name, or let the router choose |
-| Provider down → agent down | Automatic fallback on retryable errors |
-| Guessing which is fastest/cheapest | `fastest` / `cheapest` strategies + a benchmark harness |
+| 🔒 **Secure by default** | No network unless you ask. All Linux capabilities dropped, no privilege escalation, PID limits (Docker/Podman), and a lifetime (`timeoutSec`) enforced by the engine or cluster even if your process crashes. On Kubernetes: no service-account token, and NetworkPolicies that keep even internet-enabled sandboxes away from private ranges, the cluster API, other sandboxes and the cloud metadata endpoint. |
+| 🧱 **Isolation you can require** | Every provider declares its isolation level (`container < gvisor < microvm`). Ask for `isolation: "gvisor"` before running untrusted code and Boxwell will never fall back to a plain container. |
+| 🏠 **Self-hostable** | Docker, Podman and Kubernetes adapters need no cloud account, no API key and no extra dependencies — your code never leaves your infrastructure. |
+| ✅ **Verified, not just written** | Every adapter must pass one shared conformance suite (files, streaming, timeouts, background processes, ports, network-off) against the real backend. The status table below says exactly what is verified. |
+| 🔀 **One API, many providers** | Same calls everywhere; portable presets (`python`, `node`, `base`); automatic fallback when a provider is down; `fastest` / `cheapest` routing; a built-in benchmark harness. |
+| 🤖 **Agent-ready** | Background processes, dev-server ports reachable from your machine, directory listing — plus an MCP server with 13 tools. |
 
 ## Install
 
@@ -44,23 +62,24 @@ npm install e2b              # for E2BProvider
 npm install @daytonaio/sdk   # for DaytonaProvider
 ```
 
-Requires Node.js ≥ 22. The Docker provider needs a running Docker daemon.
+Requires Node.js ≥ 22. Local providers need Docker or Podman; the Kubernetes provider needs `kubectl` and a cluster.
 
 ## Providers
 
 | Provider | Name | Class | Isolation | Persist | Ports | Status |
 |---|---|---|---|---|---|---|
-| Docker (local) | `docker` | `DockerProvider` | `container` (shared kernel) | – | ✅ | ✅ Tested end-to-end |
-| Docker + [gVisor](https://gvisor.dev) (local) | `gvisor` | `GVisorProvider` | `gvisor` (user-space kernel) | – | ✅ | ⚠️ Unit-tested; real-engine suite runs once runsc is installed |
-| [Podman](https://podman.io) (local, rootless) | `podman` | `PodmanProvider` | `container` | – | ✅ | ⚠️ Unit-tested; real-engine suite runs once podman is installed |
-| Podman + gVisor (local) | `podman-gvisor` | `PodmanProvider({ runtime: "runsc" })` | `gvisor` | – | ✅ | ⚠️ as above |
-| [Kubernetes](https://kubernetes.io) (self-hosted) | `kubernetes` | `KubernetesProvider` | `container`; `gvisor` / `microvm` via RuntimeClass | – | ✅ | ✅ Tested end-to-end (minikube + Calico) |
-| [E2B](https://e2b.dev) | `e2b` | `E2BProvider` | `microvm` (Firecracker) | ✅ | ✅ | ⚠️ Unverified against live API |
-| [Daytona](https://daytona.io) | `daytona` | `DaytonaProvider` | `container` | ✅ | ✅ | ⚠️ Unverified against live API |
+| Docker (local) | `docker` | `DockerProvider` | `container` (shared kernel) | – | ✅ | ✅ Conformance suite in CI |
+| [Podman](https://podman.io) (local, rootless) | `podman` | `PodmanProvider` | `container` | – | ✅ | ✅ Conformance suite in CI |
+| [Kubernetes](https://kubernetes.io) (self-hosted) | `kubernetes` | `KubernetesProvider` | `container`; `gvisor` / `microvm` via RuntimeClass | – | ✅ | ✅ Conformance suite in CI (minikube + Calico) |
+| Docker + [gVisor](https://gvisor.dev) (local) | `gvisor` | `GVisorProvider` | `gvisor` (user-space kernel) | – | ✅ | 🧪 Experimental — unit-tested; not yet run on a real runsc engine |
+| Podman + gVisor (local) | `podman-gvisor` | `PodmanProvider({ runtime: "runsc" })` | `gvisor` | – | ✅ | 🧪 Experimental — as above |
+| Kubernetes + gVisor | `kubernetes-gvisor` | `KubernetesProvider({ runtimeClassName: "gvisor" })` | `gvisor` | – | ✅ | 🧪 Experimental — needs a cluster with the gVisor RuntimeClass |
+| [E2B](https://e2b.dev) | `e2b` | `E2BProvider` | `microvm` (Firecracker) | ✅ | ✅ | 🧪 Experimental — tested with fakes; not yet verified against the live API |
+| [Daytona](https://daytona.io) | `daytona` | `DaytonaProvider` | `container` | ✅ | ✅ | 🧪 Experimental — tested with fakes; not yet verified against the live API |
 | Mock (in-memory) | – | `MockProvider` | configurable | – | optional | ✅ For tests & demos |
 
 Credentials are read from `E2B_API_KEY` and `DAYTONA_API_KEY` (or passed to the constructor).
-Adding a provider = one class implementing the `SandboxProvider` interface (`src/types.ts`).
+Adding a provider = one class implementing the `SandboxProvider` interface (`src/types.ts`), plus one call to the conformance suite (`tests/conformance.ts`).
 
 > **Security note:** plain Docker/Podman containers share the host kernel. Boxwell applies strict defaults (no network, all capabilities dropped,
 > `no-new-privileges`, PID limit), but **don't run hostile code in a plain container** — require `isolation: "gvisor"` or `"microvm"` (below).
@@ -219,7 +238,8 @@ Example (Docker, one Linux machine, 10 runs, ms p50 / p90): time to first output
 ```bash
 npm install
 npm run typecheck
-npm test                      # Docker tests auto-skip without Docker; live cloud tests run when keys are in .env
+npm test                      # suites for missing engines/keys skip; live cloud tests run when keys are in .env
+minikube start --cni=calico   # optional: run the Kubernetes conformance suite against a local cluster
 cp .env.example .env          # add E2B_API_KEY / DAYTONA_API_KEY for live tests
 npm run demo                  # walkthrough: simulated outage → fallback → run code
 npm run mcp                   # MCP server from source
@@ -228,10 +248,13 @@ npm run bench -- --providers docker
 
 ## Roadmap
 
-- Live verification of E2B and Daytona; pause / resume (`persist`)
-- A third provider (Modal or Vercel Sandbox)
-- Public provider leaderboard from scheduled benchmarks
-- Hosted gateway (one API key, unified billing) — only after real usage
+- Verify gVisor, E2B and Daytona against real engines/APIs (they run the same conformance suite once available)
+- MicroVM isolation on your own infrastructure (Kata Containers / Firecracker on Kubernetes)
+- Security policy: egress allowlists, audit log of every command, approval hooks for risky actions
+- Pause / resume for providers that support it
+- Publish to npm
+
+Feedback and issues are very welcome — especially if you run agents on your own infrastructure.
 
 ## License
 
