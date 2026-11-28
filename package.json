@@ -18,9 +18,23 @@
   "type": "module",
   "types": "dist/index.d.ts",
   "devDependencies": {
+    "@daytonaio/sdk": "^0.234.0",
     "@types/node": "^26.6.11",
+    "e2b": "^2.66.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "peerDependencies": {
+    "@daytonaio/sdk": "^0.234.0",
+    "e2b": "^2.66.0"
+  },
+  "peerDependenciesMeta": {
+    "e2b": {
+      "optional": true
+    },
+    "@daytonaio/sdk": {
+      "optional": true
+    }
   }
 }

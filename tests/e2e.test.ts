@@ -8,8 +8,10 @@ const dockerAvailable = (() => {
   try { execSync("docker info", { stdio: "ignore" }); return true; } catch { return false; }
 })();
 
+// Count only containers tagged with this run's label, so parallel test files don't interfere.
+const RUN = `e2e-${process.pid}-${Date.now()}`;
 const countContainers = () =>
-  execSync("docker ps -aq --filter label=boxwell.sandbox=1").toString().split("\n").filter(Boolean).length;
+  execSync(`docker ps -aq --filter label=boxwell.meta.run=${RUN}`).toString().split("\n").filter(Boolean).length;
 
 describe.skipIf(!dockerAvailable)("end-to-end: router + real Docker", () => {
   const events: BoxwellEvent[] = [];
@@ -62,10 +64,10 @@ describe.skipIf(!dockerAvailable)("end-to-end: router + real Docker", () => {
   });
 
   it("destroyAll removes every real container the router created", async () => {
-    const before = countContainers();
-    await Promise.all([bw.create(), bw.create(), bw.create()]);
-    expect(countContainers()).toBe(before + 3);
+    const tagged = { metadata: { run: RUN } };
+    await Promise.all([bw.create(tagged), bw.create(tagged), bw.create(tagged)]);
+    expect(countContainers()).toBe(3);
     await bw.destroyAll();
-    expect(countContainers()).toBe(before);
+    expect(countContainers()).toBe(0);
   });
 });

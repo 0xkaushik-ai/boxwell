@@ -1,0 +1,48 @@
+/**
+ * Live tests against the real E2B / Daytona APIs.
+ * Each suite runs only if its API key is set (env var or .env file); otherwise it is skipped.
+ * They create real sandboxes, so they cost a little of your free credits.
+ */
+import { afterAll, describe, expect, it } from "vitest";
+import { Boxwell } from "../src/router.js";
+import { E2BProvider } from "../src/providers/e2b.js";
+import { DaytonaProvider } from "../src/providers/daytona.js";
+import { MockProvider } from "../src/providers/mock.js";
+import type { SandboxProvider } from "../src/types.js";
+
+const suites: [string, string, () => SandboxProvider][] = [
+  ["e2b", "E2B_API_KEY", () => new E2BProvider()],
+  ["daytona", "DAYTONA_API_KEY", () => new DaytonaProvider()],
+];
+
+for (const [name, envVar, make] of suites) {
+  describe.skipIf(!process.env[envVar])(`live: ${name}`, () => {
+    const p = make();
+    const bw = new Boxwell({ providers: [new MockProvider({ name: "down", failCreate: "retryable" }), p] });
+    afterAll(() => bw.destroyAll(), 120_000);
+
+    it("health check passes", async () => {
+      expect(await p.healthCheck()).toBe(true);
+    }, 30_000);
+
+    it("full lifecycle through the router, with fallback", async () => {
+      const box = await bw.create({ timeoutSec: 300, env: { GREETING: "hi" } });
+      expect(box.provider).toBe(name);
+
+      const r = await box.exec('echo "$GREETING $X"; echo oops >&2; exit 3', { env: { X: "there" }, cwd: "/tmp" });
+      expect(r).toMatchObject({ stdout: "hi there\n", stderr: "oops\n", exitCode: 3 });
+
+      await box.writeFile("/tmp/boxwell/test.txt", "file-content");
+      expect(await box.readText("/tmp/boxwell/test.txt")).toBe("file-content");
+
+      const chunks: string[] = [];
+      await box.exec("echo one; sleep 1; echo two", { onStdout: (c) => chunks.push(c) });
+      expect(chunks.join("")).toContain("one\n");
+      expect(chunks.join("")).toContain("two\n");
+
+      expect((await box.exec("sleep 30", { timeoutSec: 2 })).exitCode).toBe(124);
+
+      await box.destroy();
+    }, 180_000);
+  });
+}

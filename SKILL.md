@@ -18,7 +18,8 @@
 | 2 | Docker adapter | ✅ Done (2026-11-28) |
 | 3 | Router: strategies, fallback, logging (+ mock provider) | ✅ Done (2026-11-28) |
 | 4 | Demo script + end-to-end tests | ✅ Done (2026-11-28) — **POC complete** |
-| 5 | E2B, Daytona adapters (API keys) | ⏳ Next |
+| 5 | E2B, Daytona adapters | ✅ Built + unit-tested (2026-11-28) — live verification pending API keys |
+| 6 | Live verification with real keys, then POC summary / discussion | ⏳ Next |
 | Later | MCP server, npm publish, hosted gateway | ⬜ |
 
 ---
@@ -99,12 +100,47 @@
 **POC verdict**: the core idea is proven — one API, provider-agnostic sandboxes, capability routing, strategy-based
 selection, automatic fallback, and usage/cost events. Adding a cloud provider = one new file implementing `SandboxProvider`.
 
+## Step 5 — E2B + Daytona adapters ✅ (live verification pending)
+**Built**
+- `src/providers/e2b.ts` — `E2BProvider` (Firecracker microVMs), written against `e2b@2.66`.
+  - `image` → E2B **template** (default `base`); env, metadata, `timeoutSec` → sandbox lifetime, cpu/memory, `allowInternetAccess` (default **off**, matching Docker).
+  - `exec` → `commands.run`; E2B's `CommandExitError` (non-zero exit) is normalised to a normal result; `TimeoutError` → exit `124`.
+    Default exec timeout raised to 3600s (E2B's own default is 60s).
+  - Files via `files.write` / `files.read({format:"bytes"})`; reconnects with `Sandbox.connect(id)` if the sandbox was created elsewhere.
+  - `destroy` → `Sandbox.kill(id)` (idempotent); health → `Sandbox.list({limit:1})`.
+- `src/providers/daytona.ts` — `DaytonaProvider`, written against `@daytonaio/sdk@0.23x`.
+  - No `image` → **snapshot** (default or `defaultSnapshot`); `image` → built from image with resources (memory converted MB→GiB).
+  - Always `ephemeral: true`; `timeoutSec` → `ttlMinutes`; `networkBlockAll` unless `internet: true`.
+  - `exec` uses a **fresh session per call** (no cwd/env leakage, separate stdout/stderr); streaming via async session + log follow;
+    timeout → `124`; session deleted afterwards (also kills a timed-out command).
+  - `writeFile` creates parent dirs first; `destroy` treats NotFound/Gone as success.
+- `src/providers/util.ts` — shared helpers: POSIX shell quoting, `wrapCommand(cmd, cwd, env)` (env names validated), lazy SDK loading with a clear "npm install X" error, error classification helpers.
+- **Error classification** (drives router fallback): rate limit, service busy/unavailable, timeouts, connection/network errors **and auth errors** are `retryable`
+  (another provider may work — a bad key on one vendor must not block the others). Invalid args / bad template / bad request are fatal.
+- SDKs are **optional peer dependencies**, loaded with dynamic `import()` only when that provider is used.
+- `vitest.config.ts` loads `.env` (git-ignored) for live tests; `.env.example` documents `E2B_API_KEY`, `DAYTONA_API_KEY`.
+
+**Tests** — **48 passed, 4 skipped** (skipped = live cloud tests, waiting for keys). Stable across repeated runs.
+- `tests/cloud-adapters.test.ts` (16): both adapters against **fake SDKs** — option mapping, exit/timeout normalisation, streaming,
+  files, reconnect, error classification, idempotent destroy, health, router fallback from rate-limited E2B. `wrapCommand` is executed by a
+  **real `sh`** with hostile input (quotes, `$(...)`, backticks, `;`).
+- `tests/sdk-compat.typecheck.ts`: compile-time check that the real SDK types still match the adapter interfaces (`npm run typecheck` fails on drift).
+- `tests/cloud-live.test.ts`: real E2B/Daytona lifecycle through the router incl. fallback, stdout/stderr split, files, streaming, timeout. Auto-skips without keys.
+- Fixed a flaky Step 4 e2e test (container count now scoped to a per-run label, so parallel test files don't interfere).
+
+**Known limitations / to verify live**
+- Adapters are verified against SDK **types** and fakes, not yet against the real APIs — run the live tests once keys are in `.env`.
+- Daytona: `image` (vs snapshot) builds an image on first use, which can be slow.
+- `pricing` is not hard-coded for either vendor (prices change; set it per your plan for the `cheapest` strategy).
+- `gpu: false` for both for now — GPU request options are not wired up yet.
+
 ---
 
 ## How to run
 ```bash
 npm install
 npm run typecheck
-npm test        # 32 tests (Docker tests auto-skip if Docker is unavailable)
+npm test        # 48 tests (+4 live cloud tests that run when keys are in .env)
+cp .env.example .env   # then add E2B_API_KEY / DAYTONA_API_KEY to run live tests
 npm run demo    # full walkthrough with simulated outage + fallback
 ```
