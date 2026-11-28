@@ -8,6 +8,8 @@ First public version.
   capability filtering, create-time fallback on retryable errors, cooldown, usage/cost events, `list` / `connect` / `destroyAll`.
 - Providers: Docker (tested end-to-end), gVisor (`runsc`) and Podman (unit-tested with a fake CLI; real-engine suite runs when installed),
   E2B and Daytona (built against SDK types, not yet verified live), Mock.
+- Presets (`base`, `python`, `node`): portable environments that each provider maps to its own image/template;
+  routed like a capability, resolved per provider on fallback, overridable per provider, contract-tested on Docker.
 - Isolation levels (`container < gvisor < microvm`) as a routable capability: `requires: { isolation: "gvisor" }`, also on MCP `sandbox_create`.
 - Sandbox API: exec with streaming and timeouts, files, directory listing, background processes, port waiting and URLs.
 - `boxwell-mcp`: MCP server with 13 tools and session cleanup.

@@ -6,6 +6,7 @@ import {
   type ExecOptions,
   type ExecResult,
   type PortUrl,
+  type PresetMap,
   type Pricing,
   type SandboxInfo,
   type SandboxProvider,
@@ -49,9 +50,14 @@ export interface DaytonaProviderOptions {
   /** Snapshot used when CreateOptions.image is omitted (Daytona's default snapshot if unset). */
   defaultSnapshot?: string;
   pricing?: Pricing;
+  /** Override or add preset → template/image mappings (merged over DAYTONA_PRESETS). */
+  presets?: PresetMap;
   /** Inject a client (tests). Default: `new Daytona(...)` from "@daytonaio/sdk". */
   client?: DaytonaClientLike;
 }
+
+/** Daytona's default snapshot ships python3/pip and node/npm. ⚠️ Unverified live — checked by tests/cloud-live.test.ts once a key is set. */
+export const DAYTONA_PRESETS: Readonly<PresetMap> = { base: null, python: null, node: null };
 
 /** Tag stored on every sandbox Boxwell creates, so list() returns only ours. */
 const TAG_KEY = "boxwell";
@@ -71,6 +77,7 @@ export class DaytonaProvider implements SandboxProvider {
   readonly name = "daytona";
   readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true, isolation: "container" };
   readonly pricing?: Pricing;
+  readonly presets: PresetMap;
 
   private readonly opts: DaytonaProviderOptions;
   private client?: DaytonaClientLike;
@@ -79,6 +86,7 @@ export class DaytonaProvider implements SandboxProvider {
   constructor(opts: DaytonaProviderOptions = {}) {
     this.opts = { ...opts, apiKey: opts.apiKey ?? process.env.DAYTONA_API_KEY };
     this.pricing = opts.pricing;
+    this.presets = { ...DAYTONA_PRESETS, ...opts.presets };
     this.client = opts.client;
   }
 

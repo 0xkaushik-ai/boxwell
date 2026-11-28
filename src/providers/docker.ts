@@ -6,6 +6,7 @@ import {
   type ExecOptions,
   type ExecResult,
   type Isolation,
+  type PresetMap,
   type PortUrl,
   type SandboxInfo,
   type SandboxProvider,
@@ -27,7 +28,16 @@ export interface DockerProviderOptions {
   defaultImage?: string;
   /** Max processes per sandbox (fork-bomb guard). Default: 256. */
   pidsLimit?: number;
+  /** Override or add preset → image mappings (merged over DOCKER_PRESETS). */
+  presets?: PresetMap;
 }
+
+/** Small official images that satisfy each preset's contract. */
+export const DOCKER_PRESETS: Readonly<PresetMap> = {
+  base: "alpine:3",
+  python: "python:3.12-alpine",
+  node: "node:24-alpine",
+};
 
 export interface RunResult {
   stdout: Buffer;
@@ -71,6 +81,7 @@ function isolationOf(runtime?: string): Isolation {
 export class DockerProvider implements SandboxProvider {
   readonly name: string;
   readonly capabilities: Capabilities;
+  readonly presets: PresetMap;
 
   protected readonly cli: string;
   protected readonly runtime?: string;
@@ -85,6 +96,7 @@ export class DockerProvider implements SandboxProvider {
     this.name = opts.name ?? (isolationOf(opts.runtime) === "gvisor" ? "gvisor" : "docker");
     this.defaultImage = opts.defaultImage ?? "alpine:3";
     this.pidsLimit = opts.pidsLimit ?? 256;
+    this.presets = { ...DOCKER_PRESETS, ...opts.presets };
     this.capabilities = { persist: false, gpu: false, internet: true, ports: true, isolation: opts.isolation ?? isolationOf(opts.runtime) };
   }
 

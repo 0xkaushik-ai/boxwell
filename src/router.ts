@@ -5,6 +5,7 @@ import {
   type Capabilities,
   type CreateOptions,
   type Isolation,
+  type PresetMap,
   type Requirements,
   type SandboxInfo,
   type SandboxProvider,
@@ -98,9 +99,13 @@ export class Boxwell {
     // Asking for ports implies the provider must be able to expose them.
     const requires: Requirements = { ...opts.requires, ...(opts.ports?.length ? { ports: true } : {}) };
     delete (createOpts as RouteOptions).requires;
-    const candidates = this.candidates(provider, requires);
+    const { preset } = createOpts;
+    if (preset && createOpts.image) {
+      throw new RoutingError(`pass either image (provider-specific) or preset (portable), not both`, []);
+    }
+    const candidates = this.candidates(provider, requires).filter((p) => !preset || supportsPreset(p.presets, preset));
     if (!candidates.length) {
-      throw new RoutingError(`no provider matches ${JSON.stringify({ provider, requires })}`, []);
+      throw new RoutingError(`no provider matches ${JSON.stringify({ provider, requires, preset })}`, []);
     }
 
     const attempts: { provider: string; error: string }[] = [];
@@ -109,7 +114,7 @@ export class Boxwell {
       const s = this.stats.get(p.name)!;
       const start = Date.now();
       try {
-        const info = await p.create(createOpts);
+        const info = await p.create(preset ? resolvePreset(p, createOpts) : createOpts);
         const durationMs = Date.now() - start;
         s.creates++;
         s.totalCreateMs += durationMs;
@@ -238,4 +243,15 @@ export class Boxwell {
 
 function stableSort<T>(list: T[], key: (x: T) => number): T[] {
   return list.map((x, i) => ({ x, i, k: key(x) })).sort((a, b) => a.k - b.k || a.i - b.i).map((e) => e.x);
+}
+
+function supportsPreset(map: PresetMap | undefined, preset: string): boolean {
+  return !!map && Object.prototype.hasOwnProperty.call(map, preset);
+}
+
+/** Replace `preset` with this provider's image for it (null = provider default, so no image). */
+function resolvePreset(p: SandboxProvider, opts: CreateOptions): CreateOptions {
+  const { preset, ...rest } = opts;
+  const image = p.presets![preset!];
+  return image === null || image === undefined ? rest : { ...rest, image };
 }

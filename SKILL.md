@@ -26,6 +26,7 @@
 | 10 | Benchmark harness | ✅ Done (2026-11-28) — Docker baseline measured; cloud numbers wait for keys |
 | 11 | Packaging (README, CI, npm) | ✅ On GitHub (public, CI green) — npm publish ⏸️ paused: npm account needs 2FA (2026-11-28) |
 | 12a | Local strong isolation: gVisor + Podman providers, `isolation` routing | ✅ Code + unit tests (2026-11-28) — real-engine runs wait for runsc/podman install (no sudo here) |
+| 13 | Presets: portable environments (`base` / `python` / `node`) | ✅ Done (2026-11-28) — contract verified on Docker; E2B/Daytona mappings unverified live |
 | 12 | 3rd provider (cloud: Modal or Vercel Sandbox) | ⬜ needs keys |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ |
 
@@ -362,6 +363,25 @@ Why: a real 2nd/3rd provider **without API keys or cost**, and a fix for "plain 
 - ⚠️ **Not verified on real gVisor/Podman** — neither is installed and there is no passwordless sudo. To verify:
   `sudo apt install podman`; install runsc (gvisor.dev) + `sudo runsc install && sudo systemctl restart docker`; then `npm test`.
   Open questions to check then: `waitForPort` (/proc/net/tcp) under gVisor; rootless Podman `--pids-limit`/`--memory` (needs cgroup v2 delegation).
+
+---
+
+## Step 13 — Presets ✅ (2026-11-28)
+Why: `image` is provider-specific (Docker image ≠ E2B template ≠ Daytona snapshot), so "switch providers with one line" silently broke
+as soon as you asked for an environment. User chose to keep building without cloud keys; this was the top pick.
+
+- `src/types.ts`: `Preset = "base" | "python" | "node"`, `PRESETS`, `PresetMap = Partial<Record<Preset, string | null>>`
+  (`null` = provider's default env already satisfies it; missing key = unsupported). `CreateOptions.preset`; `SandboxProvider.presets?`.
+- Router: preset acts as a capability filter; on each attempt `resolvePreset()` swaps preset → that provider's image, so fallback
+  gives each provider its own image. `preset` + `image` → `RoutingError`. Providers never see `preset`.
+- Mappings: `DOCKER_PRESETS` (alpine:3, python:3.12-alpine, node:24-alpine; inherited by gVisor/Podman, Podman qualifies names),
+  `E2B_PRESETS` (all → "base" template), `DAYTONA_PRESETS` (all → null = default snapshot). Every provider takes `presets` to override.
+- `MockProvider`: `presets` option (default: all) and `createCalls` for assertions.
+- MCP `sandbox_create` takes `preset` (described as preferred over `image`).
+- Tests: `tests/presets.test.ts` (routing + MCP + **real Docker contract** per preset), `tests/preset-contract.ts` (shared checks:
+  python3 + pip, node + npm, sh), and `cloud-live.test.ts` now checks every preset on E2B/Daytona when keys are set.
+  **100 pass, 32 skipped.**
+- ⚠️ E2B "base" and Daytona default snapshot are *assumed* to have python3/pip/node/npm — the live suite will confirm or refute.
 
 ---
 

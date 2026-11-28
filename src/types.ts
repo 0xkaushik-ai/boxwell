@@ -36,6 +36,22 @@ export interface Capabilities {
   isolation?: Isolation;
 }
 
+/**
+ * Portable environment names. Each provider maps them to its own image/template,
+ * so `preset: "python"` works the same everywhere:
+ * - "base":   POSIX sh + coreutils
+ * - "python": python3 + pip
+ * - "node":   node + npm
+ */
+export type Preset = "base" | "python" | "node";
+export const PRESETS: readonly Preset[] = ["base", "python", "node"];
+
+/**
+ * Provider-specific image/template for each preset it supports. `null` = the provider's
+ * own default environment already satisfies the preset. A missing key = not supported.
+ */
+export type PresetMap = Partial<Record<Preset, string | null>>;
+
 /** Price of one running sandbox (default size), in USD per second. */
 export interface Pricing {
   usdPerSecond: number;
@@ -48,8 +64,13 @@ export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "inter
 };
 
 export interface CreateOptions {
-  /** Template/image name, e.g. "python:3.12". Providers map this to their own concept. */
+  /** Template/image name, e.g. "python:3.12". Provider-specific — prefer `preset` for portable code. */
   image?: string;
+  /**
+   * Portable environment (see Preset). Resolved by the router to each provider's own image,
+   * so fallback between providers keeps working. Cannot be combined with `image`.
+   */
+  preset?: Preset;
   /** Environment variables available to every command. */
   env?: Record<string, string>;
   /** Auto-destroy after this many seconds. */
@@ -127,6 +148,8 @@ export interface SandboxProvider {
   readonly capabilities: Capabilities;
   /** Optional list price, used by the "cheapest" strategy and cost estimates. */
   readonly pricing?: Pricing;
+  /** Presets this provider supports and the image/template each maps to. */
+  readonly presets?: PresetMap;
 
   create(opts: CreateOptions): Promise<SandboxInfo>;
   exec(id: string, command: string, opts?: ExecOptions): Promise<ExecResult>;

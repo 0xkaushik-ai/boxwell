@@ -60,7 +60,9 @@ export function createBoxwellMcpServer(bw: Boxwell, opts: BoxwellMcpOptions = {}
       "Create an isolated sandbox for running code. Boxwell picks a provider (Docker, E2B, Daytona, ...) " +
       "and falls back automatically if one is down. Network is OFF unless internet=true. Returns the sandbox ID.",
     inputSchema: {
-      image: z.string().optional().describe("Image/template: Docker image (e.g. python:3.12-alpine), E2B template or Daytona image. Omit for the default."),
+      preset: z.enum(["base", "python", "node"]).optional().describe(
+        "Portable environment, works on every provider: base (sh + coreutils), python (python3 + pip), node (node + npm). Prefer this over image."),
+      image: z.string().optional().describe("Provider-specific image/template (Docker image, E2B template, Daytona image). Don't combine with preset. Omit for the default."),
       internet: z.boolean().optional().describe("Allow outbound network access. Default false."),
       ports: z.array(z.number().int().min(1).max(65535)).optional().describe("Ports you will open a URL to later (dev servers). On Docker this also needs internet=true."),
       timeoutSec: z.number().int().min(0).optional().describe(`Auto-destroy after N seconds. Default ${defaultTimeoutSec}.`),

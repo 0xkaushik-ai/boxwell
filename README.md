@@ -8,7 +8,7 @@ import { Boxwell, DockerProvider, E2BProvider } from "boxwell";
 
 const bw = new Boxwell({ providers: [new E2BProvider(), new DockerProvider()] });
 
-const box = await bw.create({ timeoutSec: 600 });          // E2B, or Docker if E2B is down
+const box = await bw.create({ preset: "python", timeoutSec: 600 }); // E2B, or Docker if E2B is down
 await box.writeFile("/work/main.py", "print(sum(range(10)))");
 const r = await box.exec("python3 main.py", { cwd: "/work" });
 console.log(r.stdout, r.exitCode, box.provider);           // "45\n" 0 "e2b"
@@ -103,6 +103,25 @@ await bw.create({ provider: "docker" });          // force one
 - If nothing works you get a `RoutingError` listing every attempt.
 - `bw.getStats()`, `bw.health()`, `bw.list()`, `bw.connect(provider, id)`, `bw.destroyAll()`.
 
+## Presets: portable environments
+
+`image` is provider-specific (a Docker image means nothing to E2B). Use a **preset** instead and every provider picks its own
+image or template for it — so fallback and switching providers keep working:
+
+| Preset | Guarantees | Docker / gVisor / Podman | E2B | Daytona |
+|---|---|---|---|---|
+| `base` | POSIX `sh` + coreutils | `alpine:3` | `base` template | default snapshot |
+| `python` | `python3` + `pip` | `python:3.12-alpine` | `base` template | default snapshot |
+| `node` | `node` + `npm` | `node:24-alpine` | `base` template | default snapshot |
+
+```ts
+await bw.create({ preset: "node" });                                   // routes only to providers that support it
+new DockerProvider({ presets: { python: "python:3.13-slim" } });       // override a mapping per provider
+```
+
+Each preset's guarantee is checked by a test against real Docker (and against E2B/Daytona once API keys are set —
+those mappings are **not yet verified live**). Passing both `preset` and `image` is an error.
+
 ## Sandbox API
 
 ```ts
@@ -129,7 +148,7 @@ Background processes, file listing and port waiting are implemented once on top 
 `boxwell-mcp` exposes the router as 13 MCP tools (`sandbox_create`, `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`,
 `sandbox_list_files`, `sandbox_start_process`, `sandbox_list_processes`, `sandbox_process_logs`, `sandbox_kill_process`,
 `sandbox_get_port_url`, `sandbox_list`, `sandbox_destroy`, `providers_status`), with read-only / destructive annotations.
-`sandbox_create` takes an `isolation` argument, so an agent can ask for `gvisor` or `microvm` before running untrusted code.
+`sandbox_create` takes `preset` (portable environment) and `isolation` arguments, so an agent can ask for `gvisor` or `microvm` before running untrusted code.
 
 ```bash
 # Claude Code

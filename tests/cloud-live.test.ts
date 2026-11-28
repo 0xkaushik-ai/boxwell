@@ -8,7 +8,8 @@ import { Boxwell } from "../src/router.js";
 import { E2BProvider } from "../src/providers/e2b.js";
 import { DaytonaProvider } from "../src/providers/daytona.js";
 import { MockProvider } from "../src/providers/mock.js";
-import type { SandboxProvider } from "../src/types.js";
+import { PRESETS, type SandboxProvider } from "../src/types.js";
+import { PRESET_CONTRACT } from "./preset-contract.js";
 
 const suites: [string, string, () => SandboxProvider][] = [
   ["e2b", "E2B_API_KEY", () => new E2BProvider()],
@@ -43,6 +44,19 @@ for (const [name, envVar, make] of suites) {
       expect((await box.exec("sleep 30", { timeoutSec: 2 })).exitCode).toBe(124);
 
       await box.destroy();
+    }, 180_000);
+
+    it.each(PRESETS)("preset %s keeps its contract", async (preset) => {
+      const box = await new Boxwell({ providers: [p] }).create({ preset, timeoutSec: 300 });
+      try {
+        for (const check of PRESET_CONTRACT[preset]) {
+          const r = await box.exec(check.command);
+          expect(r.exitCode, `${check.command}\n${r.stderr}`).toBe(0);
+          expect(r.stdout).toMatch(check.expect);
+        }
+      } finally {
+        await box.destroy();
+      }
     }, 180_000);
   });
 }

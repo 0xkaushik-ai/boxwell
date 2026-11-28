@@ -5,6 +5,7 @@ import {
   type ExecOptions,
   type ExecResult,
   type PortUrl,
+  type PresetMap,
   type Pricing,
   type SandboxInfo,
   type SandboxProvider,
@@ -48,9 +49,14 @@ export interface E2BProviderOptions {
   pricing?: Pricing;
   /** Command timeout when ExecOptions.timeoutSec is omitted. Default 3600s (E2B's own default is 60s). */
   defaultExecTimeoutSec?: number;
+  /** Override or add preset → template/image mappings (merged over E2B_PRESETS). */
+  presets?: PresetMap;
   /** Inject an SDK implementation (tests). Default: dynamic import of "e2b". */
   sdk?: E2BSdkLike;
 }
+
+/** E2B's "base" template ships python3/pip and node/npm. ⚠️ Unverified live — checked by tests/cloud-live.test.ts once a key is set. */
+export const E2B_PRESETS: Readonly<PresetMap> = { base: "base", python: "base", node: "base" };
 
 /** Tag stored on every sandbox Boxwell creates, so list() returns only ours. */
 const TAG_KEY = "boxwell";
@@ -70,6 +76,7 @@ export class E2BProvider implements SandboxProvider {
   readonly name = "e2b";
   readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true, maxLifetimeSec: 86_400, isolation: "microvm" };
   readonly pricing?: Pricing;
+  readonly presets: PresetMap;
 
   private readonly apiKey?: string;
   private readonly defaultTemplate: string;
@@ -82,6 +89,7 @@ export class E2BProvider implements SandboxProvider {
     this.defaultTemplate = opts.defaultTemplate ?? "base";
     this.defaultExecTimeoutMs = (opts.defaultExecTimeoutSec ?? 3600) * 1000;
     this.pricing = opts.pricing;
+    this.presets = { ...E2B_PRESETS, ...opts.presets };
     this.sdk = opts.sdk;
   }
 
