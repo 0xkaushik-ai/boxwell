@@ -1,0 +1,96 @@
+/**
+ * Core contract every sandbox provider must implement.
+ *
+ * Design rule: this interface is cloud-first. Everything is async and
+ * addressed by an opaque sandbox ID, so a remote provider (E2B, Daytona, ...)
+ * and the local Docker adapter look identical to the router.
+ */
+
+/** What a provider can do. Used by the router to filter providers. */
+export interface Capabilities {
+  /** Sandbox state survives between sessions (pause/resume, snapshots). */
+  persist: boolean;
+  /** GPU workloads supported. */
+  gpu: boolean;
+  /** Outbound internet access can be enabled. */
+  internet: boolean;
+  /** Maximum lifetime of one sandbox in seconds (undefined = no limit). */
+  maxLifetimeSec?: number;
+}
+
+/** Price of one running sandbox (default size), in USD per second. */
+export interface Pricing {
+  usdPerSecond: number;
+}
+
+/** Requirements a caller can put on a sandbox; matched against Capabilities. */
+export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "internet">>;
+
+export interface CreateOptions {
+  /** Template/image name, e.g. "python:3.12". Providers map this to their own concept. */
+  image?: string;
+  /** Environment variables available to every command. */
+  env?: Record<string, string>;
+  /** Auto-destroy after this many seconds. */
+  timeoutSec?: number;
+  /** Resource hints; providers may round or ignore. */
+  resources?: { cpu?: number; memoryMb?: number };
+  /** Whether the sandbox gets outbound network access. Defaults to false. */
+  internet?: boolean;
+  /** Free-form labels for tracking/billing. */
+  metadata?: Record<string, string>;
+}
+
+export interface ExecOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutSec?: number;
+  /** Streaming callbacks; called as output arrives if the provider supports it. */
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+}
+
+export interface ExecResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+}
+
+/** Opaque handle returned by a provider. `id` is provider-scoped. */
+export interface SandboxInfo {
+  id: string;
+  provider: string;
+  createdAt: Date;
+  metadata?: Record<string, string>;
+}
+
+/** Low-level provider adapter. One implementation per vendor. */
+export interface SandboxProvider {
+  readonly name: string;
+  readonly capabilities: Capabilities;
+  /** Optional list price, used by the "cheapest" strategy and cost estimates. */
+  readonly pricing?: Pricing;
+
+  create(opts: CreateOptions): Promise<SandboxInfo>;
+  exec(id: string, command: string, opts?: ExecOptions): Promise<ExecResult>;
+  writeFile(id: string, path: string, content: string | Uint8Array): Promise<void>;
+  readFile(id: string, path: string): Promise<Uint8Array>;
+  destroy(id: string): Promise<void>;
+  /** Cheap reachability check used for routing/fallback decisions. */
+  healthCheck(): Promise<boolean>;
+}
+
+/** Normalized error so the router can decide whether to fall back. */
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly provider: string,
+    /** true = safe to retry on another provider (outage, quota, timeout). */
+    readonly retryable: boolean,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = "ProviderError";
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "boxwell",
+  "version": "1.0.0",
+  "description": "",
+  "main": "dist/index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc --noEmit --ignoreConfig --target ES2022 --module nodenext --moduleResolution nodenext --strict --types node --skipLibCheck examples/demo.ts tests/*.ts",
+    "demo": "tsx examples/demo.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

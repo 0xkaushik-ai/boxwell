@@ -1,0 +1,94 @@
+import {
+  ProviderError,
+  type Capabilities,
+  type CreateOptions,
+  type ExecOptions,
+  type ExecResult,
+  type Pricing,
+  type SandboxInfo,
+  type SandboxProvider,
+} from "../types.js";
+
+export interface MockProviderOptions {
+  name?: string;
+  capabilities?: Partial<Capabilities>;
+  pricing?: Pricing;
+  /** Artificial latency for create(), in ms. */
+  createLatencyMs?: number;
+  /** Make create() fail. "retryable" simulates an outage; "fatal" a bad request. */
+  failCreate?: false | "retryable" | "fatal";
+  healthy?: boolean;
+  /** Custom command handler. Default: stdout = the command itself. */
+  onExec?: (command: string, opts: ExecOptions) => Partial<ExecResult>;
+}
+
+/**
+ * In-memory provider for tests and demos. Behaves like a remote provider
+ * (async, ID-based) and lets tests simulate latency, outages and errors.
+ */
+export class MockProvider implements SandboxProvider {
+  readonly name: string;
+  readonly capabilities: Capabilities;
+  readonly pricing?: Pricing;
+  /** Mutable at runtime so tests can flip behaviour mid-run. */
+  config: MockProviderOptions;
+
+  private readonly boxes = new Map<string, { env: Record<string, string>; files: Map<string, Uint8Array> }>();
+  private seq = 0;
+
+  constructor(opts: MockProviderOptions = {}) {
+    this.name = opts.name ?? "mock";
+    this.capabilities = { persist: false, gpu: false, internet: false, ...opts.capabilities };
+    this.pricing = opts.pricing;
+    this.config = opts;
+  }
+
+  get activeCount(): number {
+    return this.boxes.size;
+  }
+
+  async create(opts: CreateOptions = {}): Promise<SandboxInfo> {
+    if (this.config.createLatencyMs) await sleep(this.config.createLatencyMs);
+    if (this.config.failCreate) {
+      throw new ProviderError(`${this.name}: simulated ${this.config.failCreate} failure`, this.name, this.config.failCreate === "retryable");
+    }
+    const id = `${this.name}-${++this.seq}`;
+    this.boxes.set(id, { env: { ...opts.env }, files: new Map() });
+    return { id, provider: this.name, createdAt: new Date(), metadata: opts.metadata };
+  }
+
+  async exec(id: string, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+    this.get(id);
+    const r = this.config.onExec?.(command, opts) ?? { stdout: command };
+    const result = { stdout: "", stderr: "", exitCode: 0, durationMs: 0, ...r };
+    if (result.stdout) opts.onStdout?.(result.stdout);
+    if (result.stderr) opts.onStderr?.(result.stderr);
+    return result;
+  }
+
+  async writeFile(id: string, path: string, content: string | Uint8Array): Promise<void> {
+    this.get(id).files.set(path, typeof content === "string" ? new TextEncoder().encode(content) : content);
+  }
+
+  async readFile(id: string, path: string): Promise<Uint8Array> {
+    const f = this.get(id).files.get(path);
+    if (!f) throw new ProviderError(`readFile ${path}: no such file`, this.name, false);
+    return f;
+  }
+
+  async destroy(id: string): Promise<void> {
+    this.boxes.delete(id);
+  }
+
+  async healthCheck(): Promise<boolean> {
+    return this.config.healthy ?? true;
+  }
+
+  private get(id: string) {
+    const b = this.boxes.get(id);
+    if (!b) throw new ProviderError(`no such sandbox: ${id}`, this.name, false);
+    return b;
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
