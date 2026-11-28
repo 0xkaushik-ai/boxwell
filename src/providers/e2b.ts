@@ -68,7 +68,7 @@ const RETRYABLE = new Set([
 /** E2B (Firecracker microVM) adapter. Requires `npm install e2b`. */
 export class E2BProvider implements SandboxProvider {
   readonly name = "e2b";
-  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true, maxLifetimeSec: 86_400 };
+  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true, maxLifetimeSec: 86_400, isolation: "microvm" };
   readonly pricing?: Pricing;
 
   private readonly apiKey?: string;

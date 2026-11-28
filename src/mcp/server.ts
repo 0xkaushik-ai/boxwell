@@ -65,13 +65,17 @@ export function createBoxwellMcpServer(bw: Boxwell, opts: BoxwellMcpOptions = {}
       ports: z.array(z.number().int().min(1).max(65535)).optional().describe("Ports you will open a URL to later (dev servers). On Docker this also needs internet=true."),
       timeoutSec: z.number().int().min(0).optional().describe(`Auto-destroy after N seconds. Default ${defaultTimeoutSec}.`),
       provider: z.string().optional().describe("Force a specific provider by name."),
+      isolation: z.enum(["container", "gvisor", "microvm"]).optional().describe(
+        "Minimum isolation from the host. Use \"gvisor\" or \"microvm\" for untrusted or AI-generated code you would not run on your own machine. " +
+        "container < gvisor (user-space kernel) < microvm (own kernel)."),
       env: z.record(z.string(), z.string()).optional().describe("Environment variables for every command."),
     },
   }, safe(async (a) => {
     const timeoutSec = a.timeoutSec ?? (defaultTimeoutSec || undefined);
-    const h = await bw.create({ ...a, timeoutSec: timeoutSec || undefined });
+    const { isolation, ...rest } = a;
+    const h = await bw.create({ ...rest, timeoutSec: timeoutSec || undefined, requires: isolation ? { isolation } : undefined });
     handles.set(h.id, h);
-    return json({ sandboxId: h.id, provider: h.provider, timeoutSec: timeoutSec ?? null });
+    return json({ sandboxId: h.id, provider: h.provider, isolation: bw.capabilitiesOf(h.provider)?.isolation ?? "unknown", timeoutSec: timeoutSec ?? null });
   }));
 
   server.registerTool("sandbox_exec", {
@@ -203,10 +207,14 @@ export function createBoxwellMcpServer(bw: Boxwell, opts: BoxwellMcpOptions = {}
 
   server.registerTool("providers_status", {
     title: "Provider status",
-    description: "Health and routing stats of every configured sandbox provider.",
+    description: "Health, isolation level and routing stats of every configured sandbox provider.",
     inputSchema: {},
     annotations: { readOnlyHint: true },
-  }, safe(async () => json({ health: await bw.health(), stats: bw.getStats() })));
+  }, safe(async () => {
+    const health = await bw.health();
+    const isolation = Object.fromEntries(Object.keys(health).map((n) => [n, bw.capabilitiesOf(n)?.isolation ?? "unknown"]));
+    return json({ health, isolation, stats: bw.getStats() });
+  }));
 
   return server;
 }

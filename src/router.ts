@@ -1,7 +1,10 @@
 import { Sandbox } from "./sandbox.js";
 import {
   ProviderError,
+  isolationAtLeast,
+  type Capabilities,
   type CreateOptions,
+  type Isolation,
   type Requirements,
   type SandboxInfo,
   type SandboxProvider,
@@ -173,6 +176,11 @@ export class Boxwell {
     return out;
   }
 
+  /** Capabilities of a configured provider (e.g. to report its isolation level), or undefined. */
+  capabilitiesOf(provider: string): Capabilities | undefined {
+    return this.providers.find((p) => p.name === provider)?.capabilities;
+  }
+
   /** Run every provider's health check in parallel. */
   async health(): Promise<Record<string, boolean>> {
     const results = await Promise.all(this.providers.map((p) => p.healthCheck().catch(() => false)));
@@ -193,7 +201,8 @@ export class Boxwell {
   private candidates(provider?: string, requires: Requirements = {}): SandboxProvider[] {
     let list = this.providers.filter((p) =>
       (!provider || p.name === provider) &&
-      Object.entries(requires).every(([k, v]) => !v || p.capabilities[k as keyof Requirements]),
+      Object.entries(requires).every(([k, v]) =>
+        !v || (k === "isolation" ? isolationAtLeast(p.capabilities.isolation, v as Isolation) : p.capabilities[k as keyof Capabilities])),
     );
     if (!list.length) return [];
 

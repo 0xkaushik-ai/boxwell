@@ -5,7 +5,7 @@
  *   npm run bench -- --providers docker,e2b --iterations 10
  *
  * Options:
- *   --providers   comma list (docker,e2b,daytona). Default: docker + cloud providers whose key is set.
+ *   --providers   comma list (docker,gvisor,podman,podman-gvisor,e2b,daytona). Default: docker + cloud providers whose key is set.
  *   --iterations  measured runs per provider (default 5)
  *   --warmup      unmeasured runs first (default 1)
  *   --warm-execs  warm commands per run (default 3)
@@ -15,10 +15,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { DockerProvider } from "../providers/docker.js";
-import { E2BProvider } from "../providers/e2b.js";
-import { DaytonaProvider } from "../providers/daytona.js";
-import type { SandboxProvider } from "../types.js";
+import { providerFromName, providerNames } from "../providers/registry.js";
 import { runBenchmark, toMarkdown } from "./bench.js";
 
 const { values } = parseArgs({
@@ -32,19 +29,8 @@ const { values } = parseArgs({
   },
 });
 
-const env = process.env;
-const names = values.providers
-  ? values.providers.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
-  : ["docker", ...(env.E2B_API_KEY ? ["e2b"] : []), ...(env.DAYTONA_API_KEY ? ["daytona"] : [])];
-
-const providers: SandboxProvider[] = names.map((n) => {
-  switch (n) {
-    case "docker": return new DockerProvider();
-    case "e2b": return new E2BProvider();
-    case "daytona": return new DaytonaProvider();
-    default: throw new Error(`unknown provider: ${n}`);
-  }
-});
+const names = providerNames(values.providers);
+const providers = names.map((n) => providerFromName(n));
 
 const int = (s: string, name: string) => {
   const n = Number(s);

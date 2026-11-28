@@ -69,7 +69,7 @@ const RETRYABLE = new Set([
 /** Daytona adapter. Requires `npm install @daytonaio/sdk`. */
 export class DaytonaProvider implements SandboxProvider {
   readonly name = "daytona";
-  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true };
+  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true, isolation: "container" };
   readonly pricing?: Pricing;
 
   private readonly opts: DaytonaProviderOptions;

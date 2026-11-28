@@ -6,6 +6,20 @@
  * and the local Docker adapter look identical to the router.
  */
 
+/**
+ * How strongly a sandbox is separated from the host, weakest to strongest:
+ * - "container": Linux namespaces, shared host kernel (Docker/Podman with runc)
+ * - "gvisor":    user-space kernel (runsc) intercepts syscalls; host kernel mostly unreachable
+ * - "microvm":   hardware virtualization, own kernel (Firecracker, Kata, ...)
+ */
+export type Isolation = "container" | "gvisor" | "microvm";
+export const ISOLATION_LEVELS: readonly Isolation[] = ["container", "gvisor", "microvm"];
+
+/** True if `have` is at least as strong as `need`. Unknown isolation never satisfies a requirement. */
+export function isolationAtLeast(have: Isolation | undefined, need: Isolation): boolean {
+  return have !== undefined && ISOLATION_LEVELS.indexOf(have) >= ISOLATION_LEVELS.indexOf(need);
+}
+
 /** What a provider can do. Used by the router to filter providers. */
 export interface Capabilities {
   /** Sandbox state survives between sessions (pause/resume, snapshots). */
@@ -18,6 +32,8 @@ export interface Capabilities {
   ports: boolean;
   /** Maximum lifetime of one sandbox in seconds (undefined = no limit). */
   maxLifetimeSec?: number;
+  /** Isolation from the host. Undefined = unknown (never matches an isolation requirement). */
+  isolation?: Isolation;
 }
 
 /** Price of one running sandbox (default size), in USD per second. */
@@ -26,7 +42,10 @@ export interface Pricing {
 }
 
 /** Requirements a caller can put on a sandbox; matched against Capabilities. */
-export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "internet" | "ports">>;
+export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "internet" | "ports">> & {
+  /** Minimum isolation, e.g. "gvisor" for untrusted code. Stronger levels also match. */
+  isolation?: Isolation;
+};
 
 export interface CreateOptions {
   /** Template/image name, e.g. "python:3.12". Providers map this to their own concept. */

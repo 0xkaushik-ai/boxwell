@@ -3,9 +3,10 @@
  * boxwell-mcp — stdio MCP server.
  *
  * Environment:
- *   BOXWELL_PROVIDERS            comma list: docker,e2b,daytona. Default: docker + every cloud provider whose key is set.
+ *   BOXWELL_PROVIDERS            comma list: docker,gvisor,podman,podman-gvisor,e2b,daytona.
+ *                                Default: docker + every cloud provider whose key is set.
  *   BOXWELL_STRATEGY             priority | fastest | cheapest | round-robin. Default: priority.
- *   BOXWELL_DOCKER_IMAGE         default Docker image. Default: python:3.12-alpine.
+ *   BOXWELL_DOCKER_IMAGE         default image for docker/gvisor/podman. Default: python:3.12-alpine.
  *   BOXWELL_DEFAULT_TIMEOUT_SEC  sandbox lifetime when the agent doesn't set one. Default: 3600.
  *   BOXWELL_KEEP_ON_EXIT=1       don't destroy this session's sandboxes when the server stops.
  *   BOXWELL_DEBUG=1              log routing events to stderr.
@@ -13,9 +14,7 @@
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Boxwell, type Strategy } from "../router.js";
-import { DockerProvider } from "../providers/docker.js";
-import { E2BProvider } from "../providers/e2b.js";
-import { DaytonaProvider } from "../providers/daytona.js";
+import { providerFromName, providerNames } from "../providers/registry.js";
 import type { SandboxProvider } from "../types.js";
 import { createBoxwellMcpServer } from "./server.js";
 
@@ -23,17 +22,8 @@ import { createBoxwellMcpServer } from "./server.js";
 const log = (...a: unknown[]) => console.error("[boxwell-mcp]", ...a);
 
 function providersFromEnv(env: NodeJS.ProcessEnv): SandboxProvider[] {
-  const names = env.BOXWELL_PROVIDERS
-    ? env.BOXWELL_PROVIDERS.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
-    : ["docker", ...(env.E2B_API_KEY ? ["e2b"] : []), ...(env.DAYTONA_API_KEY ? ["daytona"] : [])];
-  return names.map((n) => {
-    switch (n) {
-      case "docker": return new DockerProvider({ defaultImage: env.BOXWELL_DOCKER_IMAGE ?? "python:3.12-alpine" });
-      case "e2b": return new E2BProvider();
-      case "daytona": return new DaytonaProvider();
-      default: throw new Error(`unknown provider in BOXWELL_PROVIDERS: ${n}`);
-    }
-  });
+  const defaultImage = env.BOXWELL_DOCKER_IMAGE ?? "python:3.12-alpine";
+  return providerNames(env.BOXWELL_PROVIDERS, env).map((n) => providerFromName(n, { defaultImage }));
 }
 
 async function main() {

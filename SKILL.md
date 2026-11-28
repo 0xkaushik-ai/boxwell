@@ -25,7 +25,8 @@
 | 9 | MCP server | ✅ Done (2026-11-28) — verified over stdio with real Docker |
 | 10 | Benchmark harness | ✅ Done (2026-11-28) — Docker baseline measured; cloud numbers wait for keys |
 | 11 | Packaging (README, CI, npm) | ✅ On GitHub (public, CI green) — npm publish ⏸️ paused: npm account needs 2FA (2026-11-28) |
-| 12 | 3rd provider | ⬜ |
+| 12a | Local strong isolation: gVisor + Podman providers, `isolation` routing | ✅ Code + unit tests (2026-11-28) — real-engine runs wait for runsc/podman install (no sudo here) |
+| 12 | 3rd provider (cloud: Modal or Vercel Sandbox) | ⬜ needs keys |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ |
 
 ---
@@ -336,6 +337,31 @@ real Docker run at 100% success. Full suite **74 passed, 4 skipped**, stable, no
   no 2FA, which npm requires to publish. Nothing was published; `0.1.0` is unused. To resume: enable 2FA (authenticator app) on npmjs.com,
   then `npm publish --access public --otp=<code>`; afterwards tag/release `v0.1.0` without re-triggering publish.yml.
 - After the first publish: enable trusted publishing for `0xkaushik-ai/boxwell` / `publish.yml` on npmjs.com, then delete the `NPM_TOKEN` secret.
+
+---
+
+## Step 12a — gVisor + Podman providers, isolation routing ✅ (2026-11-28)
+Why: a real 2nd/3rd provider **without API keys or cost**, and a fix for "plain Docker isn't safe for hostile code".
+
+- `Isolation` type in `src/types.ts`: `container < gvisor < microvm`; `Capabilities.isolation?` (undefined = unknown, never matches);
+  `Requirements.isolation` = minimum level. Router filter uses `isolationAtLeast()`; fallback can never downgrade below it.
+  E2B = `microvm`, Daytona = `container` (conservative), Docker/Podman = `container`.
+- `src/providers/docker.ts`: `DockerProvider` generalized (`name`, `dockerPath`, `runtime`, `isolation` options + protected hooks:
+  `resolveImage`, `runtimeRunArgs`, `runtimeOf`, `ownsRuntime`, `isEngineError`, `isRetryable`, `isNoSuchContainer`).
+  - `GVisorProvider` = Docker + `--runtime runsc`, name `gvisor`. Health = daemon up **and** `runsc` in `docker info .Runtimes`.
+    "unknown or invalid runtime" on create is **retryable** (host-specific → another provider may work).
+  - `PodmanProvider` (name `podman`, or `podman-gvisor` with `runtime: "runsc"`): qualifies short image names to `docker.io/library/…`
+    (Podman refuses short names without a TTY); runtime is a **global** flag (`podman --runtime runsc run …`); engine errors = exit 125 + `Error: `;
+    health via `{{.Version.Version}}`; list filters by `OCIRuntime`.
+  - `list()` filters by runtime, so `docker` and `gvisor` sharing one daemon don't claim each other's sandboxes.
+- `src/providers/registry.ts`: `providerFromName` / `providerNames` / `PROVIDER_NAMES` — shared by `boxwell-mcp` and `boxwell-bench`.
+- MCP: `sandbox_create` gets `isolation` (and returns the chosen provider's isolation); `providers_status` reports isolation per provider.
+- `Boxwell.capabilitiesOf(name)`.
+- Tests: `tests/container-engines.test.ts` (16, fake CLI script records argv); `tests/docker.test.ts` is now one conformance suite run
+  per engine found (docker / gvisor / podman). **90 pass, 26 skipped.**
+- ⚠️ **Not verified on real gVisor/Podman** — neither is installed and there is no passwordless sudo. To verify:
+  `sudo apt install podman`; install runsc (gvisor.dev) + `sudo runsc install && sudo systemctl restart docker`; then `npm test`.
+  Open questions to check then: `waitForPort` (/proc/net/tcp) under gVisor; rootless Podman `--pids-limit`/`--memory` (needs cgroup v2 delegation).
 
 ---
 

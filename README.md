@@ -45,18 +45,39 @@ Requires Node.js ≥ 22. The Docker provider needs a running Docker daemon.
 
 ## Providers
 
-| Provider | Class | Isolation | Persist | Ports | Status |
-|---|---|---|---|---|---|
-| Docker (local) | `DockerProvider` | Container (shared kernel) | – | ✅ | ✅ Tested end-to-end |
-| [E2B](https://e2b.dev) | `E2BProvider` | Firecracker microVM | ✅ | ✅ | ⚠️ Unverified against live API |
-| [Daytona](https://daytona.io) | `DaytonaProvider` | Provider-managed sandbox | ✅ | ✅ | ⚠️ Unverified against live API |
-| Mock (in-memory) | `MockProvider` | – | – | optional | ✅ For tests & demos |
+| Provider | Name | Class | Isolation | Persist | Ports | Status |
+|---|---|---|---|---|---|---|
+| Docker (local) | `docker` | `DockerProvider` | `container` (shared kernel) | – | ✅ | ✅ Tested end-to-end |
+| Docker + [gVisor](https://gvisor.dev) (local) | `gvisor` | `GVisorProvider` | `gvisor` (user-space kernel) | – | ✅ | ⚠️ Unit-tested; real-engine suite runs once runsc is installed |
+| [Podman](https://podman.io) (local, rootless) | `podman` | `PodmanProvider` | `container` | – | ✅ | ⚠️ Unit-tested; real-engine suite runs once podman is installed |
+| Podman + gVisor (local) | `podman-gvisor` | `PodmanProvider({ runtime: "runsc" })` | `gvisor` | – | ✅ | ⚠️ as above |
+| [E2B](https://e2b.dev) | `e2b` | `E2BProvider` | `microvm` (Firecracker) | ✅ | ✅ | ⚠️ Unverified against live API |
+| [Daytona](https://daytona.io) | `daytona` | `DaytonaProvider` | `container` | ✅ | ✅ | ⚠️ Unverified against live API |
+| Mock (in-memory) | – | `MockProvider` | configurable | – | optional | ✅ For tests & demos |
 
 Credentials are read from `E2B_API_KEY` and `DAYTONA_API_KEY` (or passed to the constructor).
 Adding a provider = one class implementing the `SandboxProvider` interface (`src/types.ts`).
 
-> **Security note:** Docker containers share the host kernel. Boxwell applies strict defaults (no network, all capabilities dropped,
-> `no-new-privileges`, PID limit), but **don't use the Docker provider for hostile code in production** — use a microVM provider.
+> **Security note:** plain Docker/Podman containers share the host kernel. Boxwell applies strict defaults (no network, all capabilities dropped,
+> `no-new-privileges`, PID limit), but **don't run hostile code in a plain container** — require `isolation: "gvisor"` or `"microvm"` (below).
+
+### Local strong isolation with gVisor
+
+gVisor's `runsc` runtime puts a user-space kernel between the code and your host kernel — no cloud account or API key needed.
+
+```bash
+# install runsc: https://gvisor.dev/docs/user_guide/install/  then register it with Docker:
+sudo runsc install && sudo systemctl restart docker
+docker run --rm --runtime=runsc alpine dmesg | head -1   # "Starting gVisor..."
+```
+
+```ts
+import { Boxwell, GVisorProvider, PodmanProvider } from "boxwell";
+const bw = new Boxwell({ providers: [new GVisorProvider(), new PodmanProvider()] });
+```
+
+Podman needs no daemon and runs rootless (`sudo apt install podman`). Short image names like `python:3.12-alpine`
+are qualified to `docker.io/library/…` automatically.
 
 ## Routing
 
@@ -70,6 +91,7 @@ const bw = new Boxwell({
 });
 
 await bw.create({ requires: { persist: true } }); // only providers with that capability
+await bw.create({ requires: { isolation: "gvisor" } }); // gVisor or stronger (microVM): never a plain container
 await bw.create({ ports: [3000] });               // implies requires.ports
 await bw.create({ provider: "docker" });          // force one
 ```
@@ -77,6 +99,7 @@ await bw.create({ provider: "docker" });          // force one
 - **Fallback happens only at create time and only on retryable errors** — outages, rate limits, timeouts, network and auth errors.
   Invalid requests (bad image, bad arguments) fail immediately because they would fail everywhere.
   A running sandbox is never moved silently: it has state.
+- Isolation levels are ordered `container < gvisor < microvm`; fallback never downgrades below what you required.
 - If nothing works you get a `RoutingError` listing every attempt.
 - `bw.getStats()`, `bw.health()`, `bw.list()`, `bw.connect(provider, id)`, `bw.destroyAll()`.
 
@@ -106,6 +129,7 @@ Background processes, file listing and port waiting are implemented once on top 
 `boxwell-mcp` exposes the router as 13 MCP tools (`sandbox_create`, `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`,
 `sandbox_list_files`, `sandbox_start_process`, `sandbox_list_processes`, `sandbox_process_logs`, `sandbox_kill_process`,
 `sandbox_get_port_url`, `sandbox_list`, `sandbox_destroy`, `providers_status`), with read-only / destructive annotations.
+`sandbox_create` takes an `isolation` argument, so an agent can ask for `gvisor` or `microvm` before running untrusted code.
 
 ```bash
 # Claude Code
@@ -126,9 +150,9 @@ claude mcp add boxwell -- npx -y -p boxwell boxwell-mcp
 
 | Env var | Default |
 |---|---|
-| `BOXWELL_PROVIDERS` | `docker` + each cloud provider whose key is set |
+| `BOXWELL_PROVIDERS` | `docker` + each cloud provider whose key is set. Names: `docker`, `gvisor`, `podman`, `podman-gvisor`, `e2b`, `daytona` |
 | `BOXWELL_STRATEGY` | `priority` |
-| `BOXWELL_DOCKER_IMAGE` | `python:3.12-alpine` |
+| `BOXWELL_DOCKER_IMAGE` | `python:3.12-alpine` (docker, gvisor and podman) |
 | `BOXWELL_DEFAULT_TIMEOUT_SEC` | `3600` |
 | `BOXWELL_KEEP_ON_EXIT` | off — sandboxes created in a session are destroyed when the client disconnects |
 | `BOXWELL_DEBUG` | off — logs routing events to stderr |
