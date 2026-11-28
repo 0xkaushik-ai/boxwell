@@ -1,0 +1,12 @@
+# Changelog
+
+## 0.1.0 — unreleased
+
+First public version.
+
+- Unified `SandboxProvider` interface; `Boxwell` router with `priority`, `fastest`, `cheapest`, `round-robin` strategies,
+  capability filtering, create-time fallback on retryable errors, cooldown, usage/cost events, `list` / `connect` / `destroyAll`.
+- Providers: Docker (tested end-to-end), E2B and Daytona (built against SDK types, not yet verified live), Mock.
+- Sandbox API: exec with streaming and timeouts, files, directory listing, background processes, port waiting and URLs.
+- `boxwell-mcp`: MCP server with 13 tools and session cleanup.
+- `boxwell-bench`: benchmark harness with p50/p90 stats; `latencyHints` for the `fastest` strategy.

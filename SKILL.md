@@ -24,7 +24,7 @@
 | 8 | Pause / resume | ⏸️ Waits for the live gate (needs keys) |
 | 9 | MCP server | ✅ Done (2026-11-28) — verified over stdio with real Docker |
 | 10 | Benchmark harness | ✅ Done (2026-11-28) — Docker baseline measured; cloud numbers wait for keys |
-| 11 | Packaging (README, CI, npm) | ⬜ Needs open decisions (license, name, GitHub) |
+| 11 | Packaging (README, CI, npm) | ✅ Ready to publish (2026-11-28) — not yet pushed to GitHub or published to npm |
 | 12 | 3rd provider | ⬜ |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ |
 
@@ -62,10 +62,11 @@
 ### Open decisions (needed before Stage 2)
 | Decision | Recommendation | Status |
 |---|---|---|
-| Open source vs closed | Open source (MIT or Apache-2.0) | ❓ |
-| Name availability (`boxwell` on npm / GitHub) | Check before publishing | ❓ |
+| Open source vs closed | Open source (MIT or Apache-2.0) | ✅ **MIT** (2026-11-28) |
+| Name availability (`boxwell` on npm / GitHub) | Check before publishing | ✅ npm: `boxwell` not taken (404 on 2026-11-28); final say at first publish |
 | First target user | Individual agent developers (simplest to reach) | ❓ |
-| GitHub repo location | Needed for CI + publishing | ❓ |
+| GitHub repo location | Needed for CI + publishing | ✅ Personal account: `github.com/0xkaushik-ai/boxwell` (repo not created yet) |
+| MCP packaging | One package vs split | ✅ **One package** (`boxwell` ships both binaries) |
 
 ---
 
@@ -296,6 +297,34 @@ real Docker run at 100% success. Full suite **74 passed, 4 skipped**, stable, no
 **Known limitations / next**
 - E2B / Daytona numbers need keys — run `npm run bench` once they're in `.env` (part of the live gate).
 - Sequential only; no concurrency/load test yet (e.g. 20 sandboxes at once). Single-machine, single-region numbers — a public leaderboard would need scheduled runs from a fixed location.
+
+## Step 11 — Packaging ✅ (ready, not published)
+**Decisions (2026-11-28):** MIT license · one package with both binaries · repo `github.com/0xkaushik-ai/boxwell` · npm name `boxwell` is free.
+
+**Built**
+- `LICENSE` (MIT), `README.md` (pitch, install, provider matrix with **honest verification status**, routing, sandbox API, MCP setup,
+  benchmarks, security note on Docker, development, roadmap), `CHANGELOG.md` (0.1.0).
+- `package.json` publish metadata: description, keywords, license, author, repository/homepage/bugs, `exports` map,
+  `files` whitelist (`dist`, README, LICENSE, CHANGELOG), `engines: node >=20`, `sideEffects: false`,
+  clean `build`, and `prepublishOnly` = typecheck + test + build.
+- `.github/workflows/ci.yml` — Node 20 / 22 / 24 matrix: `npm ci` → typecheck → test (Docker + MCP e2e run on the runner;
+  live cloud tests run only if `E2B_API_KEY` / `DAYTONA_API_KEY` secrets exist) → build → `npm pack --dry-run`.
+- `.github/workflows/publish.yml` — on GitHub release: checks tag == package version, `npm publish --provenance --access public`
+  (needs an `NPM_TOKEN` secret or npm trusted publishing).
+
+**Verified**
+- Package: package size: 30.0 kB;total files: 30; only `dist/` + docs (no tests, src, examples, `.env`).
+- **Consumer test:** installed the packed tarball into an empty project → TypeScript types resolve, import runs (fallback to Docker works),
+  `npx boxwell-mcp` serves 13 tools, `npx boxwell-bench` runs.
+- Full suite still **74 passed, 4 skipped**; workflow YAML parses.
+
+**Not verified**
+- CI has not run on GitHub yet (no repo). Node 20/22 compatibility is claimed via `engines` but only tested locally on Node 26 — CI will confirm.
+
+**To publish (needs you)**
+1. Create the GitHub repo `0xkaushik-ai/boxwell` and push (`main`); watch CI go green.
+2. Add `NPM_TOKEN` (npm automation token) as a repo secret, or configure npm trusted publishing.
+3. Create release `v0.1.0` → the publish workflow ships it to npm.
 
 ---
 
