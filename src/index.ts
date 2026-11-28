@@ -5,6 +5,7 @@ export * from "./providers/docker.js";
 export * from "./providers/mock.js";
 export * from "./providers/e2b.js";
 export * from "./providers/daytona.js";
+export * from "./providers/kubernetes.js";
 export { providerFromName, providerNames, PROVIDER_NAMES, type ProviderName } from "./providers/registry.js";
 export { createBoxwellMcpServer, type BoxwellMcpOptions } from "./mcp/server.js";
 export { runBenchmark, toMarkdown, latencyHints, summarize, percentile } from "./bench/bench.js";

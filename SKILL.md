@@ -27,6 +27,8 @@
 | 11 | Packaging (README, CI, npm) | ✅ On GitHub (public, CI green) — npm publish ⏸️ paused: npm account needs 2FA (2026-11-28) |
 | 12a | Local strong isolation: gVisor + Podman providers, `isolation` routing | ✅ Code + unit tests (2026-11-28) — real-engine runs wait for runsc/podman install (no sudo here) |
 | 13 | Presets: portable environments (`base` / `python` / `node`) | ✅ Done (2026-11-28) — contract verified on Docker; E2B/Daytona mappings unverified live |
+| 14 | Shared conformance suite for every provider | ✅ Done (2026-11-28) |
+| 15 | Kubernetes provider (self-hosted, hardened, NetworkPolicy) | ✅ Done (2026-11-28) — verified on minikube + Calico |
 | 12 | 3rd provider (cloud: Modal or Vercel Sandbox) | ⬜ needs keys |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ |
 
@@ -389,11 +391,64 @@ as soon as you asked for an environment. User chose to keep building without clo
 
 ---
 
+## Maintenance — offline-safe tests ✅ (2026-11-28)
+- Problem: every Docker suite ran `docker pull` in setup unconditionally, so with Docker Hub unreachable the whole real-engine
+  suite failed (4 failed / 58 skipped) even though all images were cached locally.
+- Fix: `tests/images.ts` → `ensureImage(image, cli)` runs `image inspect` and pulls **only if the image is missing**.
+  Used by docker / agent-features / e2e / mcp / bench / presets tests (Podman conformance passes `"podman"`).
+- Verified with the registry unreachable: **101 pass, 32 skipped** (skipped = live cloud + gVisor/Podman not installed), no leftover containers.
+
+---
+
+## Strategy update (2026-11-28) — market check
+- Market research found the multi-provider router is **not novel**: ComputeSDK (github.com/computesdk/computesdk, MIT, ~90 adapters,
+  ~93 contributors) already ships a hosted router, BYOK/managed billing, public benchmarks and an MCP server; also opencoredev/sandbox-sdk,
+  OpenAI Agents SDK (7 built-in providers), official E2B/Daytona MCP servers, Docker Sandboxes (local microVMs).
+- Decision: **build our own adapters, few and verified**, aimed at **security-first / self-hosted** sandboxes (isolation levels, hardened
+  defaults, network policy), instead of racing on provider count. Every adapter must pass one shared conformance suite against the real backend.
+
+## Step 14 — Shared conformance suite ✅ (2026-11-28)
+- `tests/conformance.ts` → `runConformance({ label, available, make, setup, timeoutMs, lifetimeSec, ports })`. 19 checks per provider:
+  health, lifecycle, exit codes + separate stderr, env/cwd, text/binary files + parent dirs, missing file, streaming, **network off by default**,
+  exec timeout → 124, lifetime self-destruct, idempotent destroy, `list()` with metadata, `listFiles`, background process exit code/logs/
+  **tree kill**, and a **python dev server reachable from the host** via `getPortUrl`.
+- Used by `tests/docker.test.ts` (docker / gvisor / podman), `tests/kubernetes.test.ts`, and `tests/cloud-live.test.ts` (E2B with 5 s
+  lifetime; Daytona skips the lifetime check because `ttlMinutes` is whole minutes).
+- Refactor: the CLI runner moved from `DockerProvider` into `util.ts` (`runCli`), shared with Kubernetes.
+
+## Step 15 — Kubernetes provider ✅ (2026-11-28)
+**Built** — `src/providers/kubernetes.ts`, `KubernetesProvider` (names `kubernetes`, `kubernetes-<runtimeClass>`; registry has
+`kubernetes` and `kubernetes-gvisor`). Drives `kubectl` (zero new deps), namespace `boxwell` (auto-created).
+- One pod per sandbox: `automountServiceAccountToken: false`, `enableServiceLinks: false`, RuntimeDefault seccomp, `capabilities.drop: ALL`,
+  no privilege escalation, `restartPolicy: Never`, `shareProcessNamespace: true` (pause = PID 1 reaps orphaned background processes,
+  like Docker's `--init`). Lifetime = `activeDeadlineSeconds` + `sleep N` main process, enforced by the cluster.
+- **NetworkPolicies** (applied once per namespace): `boxwell-deny-all` (all sandboxes: no ingress/egress) + `boxwell-allow-internet`
+  (only `internet: true` pods: public internet except 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10, 127/8, plus kube-dns:53).
+  `networkPolicies: false` to manage them yourself. Needs an enforcing CNI.
+- `create` polls the pod: bad image / config → **fatal**; unschedulable > 15 s or not running in 180 s → **retryable** (fallback); pod
+  deleted on failure. `exec` strips kubectl's "command terminated with exit code N" and tells kubectl errors apart from command exit codes.
+- Ports via `kubectl port-forward` on 127.0.0.1 (works with network off); forwards are killed on destroy and on process exit.
+- RuntimeClass → isolation (`gvisor` → gvisor, `kata*` → microvm); `healthCheck` = `/readyz` + RuntimeClass exists; `list` filters by RuntimeClass.
+
+**Verified** on minikube v1.38 (Kubernetes 1.35, Docker driver, `--cni=calico`): conformance **19/19**. Manual network check:
+internet pod → public web ✅, DNS ✅, metadata 169.254.169.254 ❌, cluster API ❌, other sandbox ❌; offline pod → everything ❌;
+no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cloud + gVisor/Podman not installed), no leftovers.
+
+**Known limitations / next**
+- `kubernetes-gvisor` / Kata RuntimeClasses not verified (no gVisor on this cluster).
+- No CI job yet — next: a GitHub Actions job with minikube + Calico running the Kubernetes conformance suite.
+- Exec timeout kills the kubectl client; the remote process keeps running until the sandbox is destroyed (same as Docker).
+- With the default (non-enforcing) CNI, NetworkPolicies are silently ignored — the "network off by default" check catches this.
+
+---
+
 ## How to run
 ```bash
 npm install
 npm run typecheck
-npm test        # 74 tests (+4 live cloud tests that run when keys are in .env)
+npm test        # 194 tests: 124 run locally; live cloud (E2B/Daytona) and gVisor/Podman suites skip until keys / engines exist
+                # Kubernetes suite runs against the current kubectl context: minikube start --driver=docker --cni=calico
+                # works offline once the images (alpine:3, python:3.12-alpine, node:24-alpine) are cached
 cp .env.example .env   # then add E2B_API_KEY / DAYTONA_API_KEY to run live tests
 npm run demo    # full walkthrough with simulated outage + fallback
 npm run build && node dist/mcp/cli.js   # MCP server over stdio (or: npm run mcp)

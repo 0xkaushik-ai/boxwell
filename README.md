@@ -54,6 +54,7 @@ Requires Node.js ≥ 22. The Docker provider needs a running Docker daemon.
 | Docker + [gVisor](https://gvisor.dev) (local) | `gvisor` | `GVisorProvider` | `gvisor` (user-space kernel) | – | ✅ | ⚠️ Unit-tested; real-engine suite runs once runsc is installed |
 | [Podman](https://podman.io) (local, rootless) | `podman` | `PodmanProvider` | `container` | – | ✅ | ⚠️ Unit-tested; real-engine suite runs once podman is installed |
 | Podman + gVisor (local) | `podman-gvisor` | `PodmanProvider({ runtime: "runsc" })` | `gvisor` | – | ✅ | ⚠️ as above |
+| [Kubernetes](https://kubernetes.io) (self-hosted) | `kubernetes` | `KubernetesProvider` | `container`; `gvisor` / `microvm` via RuntimeClass | – | ✅ | ✅ Tested end-to-end (minikube + Calico) |
 | [E2B](https://e2b.dev) | `e2b` | `E2BProvider` | `microvm` (Firecracker) | ✅ | ✅ | ⚠️ Unverified against live API |
 | [Daytona](https://daytona.io) | `daytona` | `DaytonaProvider` | `container` | ✅ | ✅ | ⚠️ Unverified against live API |
 | Mock (in-memory) | – | `MockProvider` | configurable | – | optional | ✅ For tests & demos |
@@ -81,6 +82,23 @@ const bw = new Boxwell({ providers: [new GVisorProvider(), new PodmanProvider()]
 
 Podman needs no daemon and runs rootless (`sudo apt install podman`). Short image names like `python:3.12-alpine`
 are qualified to `docker.io/library/…` automatically.
+
+### Self-hosted on Kubernetes
+
+`KubernetesProvider` runs one hardened pod per sandbox on your own cluster, through `kubectl` (no extra dependencies):
+
+```ts
+import { KubernetesProvider } from "boxwell";
+new KubernetesProvider();                                   // current kubectl context, namespace "boxwell"
+new KubernetesProvider({ runtimeClassName: "gvisor" });     // name "kubernetes-gvisor", isolation "gvisor" (Kata → "microvm")
+```
+
+- Pods drop every capability, disallow privilege escalation, use the RuntimeDefault seccomp profile, and get **no service-account token**.
+- Boxwell installs NetworkPolicies in its namespace: **no network by default**; with `internet: true` only the public internet and DNS —
+  never private ranges, the cluster API, other sandboxes or the cloud metadata endpoint (`169.254.169.254`).
+  ⚠️ This needs a network plugin that **enforces** NetworkPolicy (Calico, Cilium, …); e.g. `minikube start --cni=calico`.
+- Ports are reached with `kubectl port-forward` on `127.0.0.1`, so a sandbox can serve a dev server without any network access.
+- Lifetime (`timeoutSec`) is enforced by the cluster (`activeDeadlineSeconds`), even if your process crashes.
 
 ## Routing
 
@@ -111,7 +129,7 @@ await bw.create({ provider: "docker" });          // force one
 `image` is provider-specific (a Docker image means nothing to E2B). Use a **preset** instead and every provider picks its own
 image or template for it — so fallback and switching providers keep working:
 
-| Preset | Guarantees | Docker / gVisor / Podman | E2B | Daytona |
+| Preset | Guarantees | Docker / gVisor / Podman / Kubernetes | E2B | Daytona |
 |---|---|---|---|---|
 | `base` | POSIX `sh` + coreutils | `alpine:3` | `base` template | default snapshot |
 | `python` | `python3` + `pip` | `python:3.12-alpine` | `base` template | default snapshot |
@@ -172,9 +190,9 @@ claude mcp add boxwell -- npx -y -p github:0xkaushik-ai/boxwell boxwell-mcp
 
 | Env var | Default |
 |---|---|
-| `BOXWELL_PROVIDERS` | `docker` + each cloud provider whose key is set. Names: `docker`, `gvisor`, `podman`, `podman-gvisor`, `e2b`, `daytona` |
+| `BOXWELL_PROVIDERS` | `docker` + each cloud provider whose key is set. Names: `docker`, `gvisor`, `podman`, `podman-gvisor`, `kubernetes`, `kubernetes-gvisor`, `e2b`, `daytona` |
 | `BOXWELL_STRATEGY` | `priority` |
-| `BOXWELL_DOCKER_IMAGE` | `python:3.12-alpine` (docker, gvisor and podman) |
+| `BOXWELL_DOCKER_IMAGE` | `python:3.12-alpine` (docker, gvisor, podman and kubernetes) |
 | `BOXWELL_DEFAULT_TIMEOUT_SEC` | `3600` |
 | `BOXWELL_KEEP_ON_EXIT` | off — sandboxes created in a session are destroyed when the client disconnects |
 | `BOXWELL_DEBUG` | off — logs routing events to stderr |

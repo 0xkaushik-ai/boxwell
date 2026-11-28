@@ -1,0 +1,67 @@
+import { execSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+import { KubernetesProvider } from "../src/providers/kubernetes.js";
+import { runConformance } from "./conformance.js";
+
+/** Runs against the current kubectl context (e.g. `minikube start --cni=calico`); skips without a cluster. */
+const clusterAvailable = (() => {
+  try { return execSync("kubectl get --raw /readyz", { timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim() === "ok"; } catch { return false; }
+})();
+
+runConformance({
+  label: "kubernetes",
+  available: clusterAvailable,
+  make: () => new KubernetesProvider({ namespace: "boxwell-test" }),
+  timeoutMs: 120_000,
+  // The pod must be observed running before its lifetime ends, so give it a few seconds.
+  lifetimeSec: 5,
+  lifetimeGraceMs: 5_000,
+  // Warm the node's image cache so the timed tests don't include pulls.
+  setup: async () => {
+    const p = new KubernetesProvider({ namespace: "boxwell-test" });
+    for (const image of ["alpine:3", "python:3.12-alpine"]) await p.destroy((await p.create({ image })).id);
+  },
+});
+
+describe("KubernetesProvider pod spec (no cluster needed)", () => {
+  const p = new KubernetesProvider();
+  const spec = (opts = {}) => p.podManifest("bw-test", opts) as {
+    metadata: { labels: Record<string, string>; annotations: Record<string, string> };
+    spec: Record<string, any>;
+  };
+
+  it("is hardened by default", () => {
+    const s = spec().spec;
+    expect(s).toMatchObject({ automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Never", shareProcessNamespace: true });
+    expect(s.securityContext.seccompProfile.type).toBe("RuntimeDefault");
+    expect(s.containers[0].securityContext).toEqual({ allowPrivilegeEscalation: false, privileged: false, capabilities: { drop: ["ALL"] } });
+    expect(s.runtimeClassName).toBeUndefined();
+  });
+
+  it("maps lifetime, env, resources, labels and metadata", () => {
+    const m = spec({ timeoutSec: 60, env: { A: "1" }, resources: { cpu: 0.5, memoryMb: 256 }, internet: true, metadata: { team: "x" } });
+    expect(m.spec.activeDeadlineSeconds).toBe(60);
+    expect(m.spec.containers[0].command).toEqual(["sleep", "60"]);
+    expect(m.spec.containers[0].env).toEqual([{ name: "A", value: "1" }]);
+    expect(m.spec.containers[0].resources.limits).toEqual({ cpu: "0.5", memory: "256Mi" });
+    expect(m.metadata.labels).toEqual({ "boxwell.io/sandbox": "1", "boxwell.io/internet": "true" });
+    expect(JSON.parse(m.metadata.annotations["boxwell.io/metadata"])).toEqual({ team: "x" });
+  });
+
+  it("uses the RuntimeClass for isolation and naming", () => {
+    const g = new KubernetesProvider({ runtimeClassName: "gvisor" });
+    expect(g.name).toBe("kubernetes-gvisor");
+    expect(g.capabilities.isolation).toBe("gvisor");
+    expect((g.podManifest("bw-x", {}) as any).spec.runtimeClassName).toBe("gvisor");
+    expect(new KubernetesProvider({ runtimeClassName: "kata-qemu" }).capabilities.isolation).toBe("microvm");
+    expect(p.capabilities.isolation).toBe("container");
+  });
+
+  it("network policies deny all by default and keep internet sandboxes off private ranges and metadata", () => {
+    const [deny, allow] = (p.networkPolicyManifest() as any).items;
+    expect(deny.spec).toEqual({ podSelector: { matchLabels: { "boxwell.io/sandbox": "1" } }, policyTypes: ["Ingress", "Egress"] });
+    expect(allow.spec.podSelector.matchLabels).toEqual({ "boxwell.io/sandbox": "1", "boxwell.io/internet": "true" });
+    expect(allow.spec.policyTypes).toEqual(["Egress"]);
+    expect(allow.spec.egress[0].to[0].ipBlock.except).toEqual(expect.arrayContaining(["10.0.0.0/8", "169.254.0.0/16", "192.168.0.0/16"]));
+  });
+});

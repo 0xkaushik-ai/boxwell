@@ -2,13 +2,14 @@ import type { SandboxProvider } from "../types.js";
 import { DaytonaProvider } from "./daytona.js";
 import { DockerProvider, GVisorProvider, PodmanProvider } from "./docker.js";
 import { E2BProvider } from "./e2b.js";
+import { KubernetesProvider } from "./kubernetes.js";
 
 /** Names accepted by BOXWELL_PROVIDERS and `boxwell-bench --providers`. */
-export const PROVIDER_NAMES = ["docker", "gvisor", "podman", "podman-gvisor", "e2b", "daytona"] as const;
+export const PROVIDER_NAMES = ["docker", "gvisor", "podman", "podman-gvisor", "kubernetes", "kubernetes-gvisor", "e2b", "daytona"] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
 export interface ProviderFactoryOptions {
-  /** Default image for the local container providers (docker, gvisor, podman*). */
+  /** Default image for the container providers (docker, gvisor, podman*, kubernetes*). */
   defaultImage?: string;
 }
 
@@ -20,6 +21,8 @@ export function providerFromName(name: string, opts: ProviderFactoryOptions = {}
     case "gvisor": return new GVisorProvider(local);
     case "podman": return new PodmanProvider(local);
     case "podman-gvisor": return new PodmanProvider({ ...local, runtime: "runsc" });
+    case "kubernetes": return new KubernetesProvider(local);
+    case "kubernetes-gvisor": return new KubernetesProvider({ ...local, runtimeClassName: "gvisor" });
     case "e2b": return new E2BProvider();
     case "daytona": return new DaytonaProvider();
     default: throw new Error(`unknown provider "${name}" (known: ${PROVIDER_NAMES.join(", ")})`);

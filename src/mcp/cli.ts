@@ -3,7 +3,7 @@
  * boxwell-mcp — stdio MCP server.
  *
  * Environment:
- *   BOXWELL_PROVIDERS            comma list: docker,gvisor,podman,podman-gvisor,e2b,daytona.
+ *   BOXWELL_PROVIDERS            comma list: docker,gvisor,podman,podman-gvisor,kubernetes,kubernetes-gvisor,e2b,daytona.
  *                                Default: docker + every cloud provider whose key is set.
  *   BOXWELL_STRATEGY             priority | fastest | cheapest | round-robin. Default: priority.
  *   BOXWELL_DOCKER_IMAGE         default image for docker/gvisor/podman. Default: python:3.12-alpine.
