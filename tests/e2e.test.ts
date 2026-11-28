@@ -1,5 +1,6 @@
 import { execSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ensureImage } from "./images.js";
 import { Boxwell, RoutingError, type BoxwellEvent } from "../src/router.js";
 import { DockerProvider } from "../src/providers/docker.js";
 import { MockProvider } from "../src/providers/mock.js";
@@ -19,7 +20,7 @@ describe.skipIf(!dockerAvailable)("end-to-end: router + real Docker", () => {
   const docker = new DockerProvider();
   const bw = new Boxwell({ providers: [outage, docker], strategy: "cheapest", onEvent: (e) => events.push(e) });
 
-  beforeAll(() => { execSync("docker pull -q alpine:3", { stdio: "ignore" }); }, 120_000);
+  beforeAll(() => { ensureImage("alpine:3"); }, 120_000);
   afterAll(() => bw.destroyAll());
 
   it("falls back from a failing provider to Docker and runs real code", async () => {

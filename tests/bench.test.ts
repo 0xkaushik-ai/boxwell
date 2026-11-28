@@ -1,5 +1,6 @@
 import { execSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { ensureImage } from "./images.js";
 import { latencyHints, percentile, runBenchmark, summarize, toMarkdown } from "../src/bench/bench.js";
 import { DockerProvider } from "../src/providers/docker.js";
 import { MockProvider, type MockProviderOptions } from "../src/providers/mock.js";
@@ -100,7 +101,7 @@ const dockerAvailable = (() => {
 
 describe.skipIf(!dockerAvailable)("runBenchmark on real Docker", () => {
   it("completes cleanly with 100% success", async () => {
-    execSync("docker pull -q alpine:3", { stdio: "ignore" });
+    ensureImage("alpine:3");
     const report = await runBenchmark([new DockerProvider()], { iterations: 2, warmup: 1, warmExecs: 2 });
     const r = report.results[0];
     expect(r).toMatchObject({ provider: "docker", successes: 2, successRate: 1, errors: [] });

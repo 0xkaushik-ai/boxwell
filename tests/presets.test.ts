@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, describe, expect, it } from "vitest";
+import { ensureImage } from "./images.js";
 import { createBoxwellMcpServer } from "../src/mcp/server.js";
 import { DaytonaProvider } from "../src/providers/daytona.js";
 import { DOCKER_PRESETS, DockerProvider, PodmanProvider } from "../src/providers/docker.js";
@@ -77,7 +78,7 @@ describe.skipIf(!dockerAvailable)("preset contract on real Docker", () => {
   afterAll(() => bw.destroyAll());
 
   it.each(PRESETS)("%s", async (preset) => {
-    execSync(`docker pull -q ${DOCKER_PRESETS[preset]}`, { stdio: "ignore" });
+    ensureImage(DOCKER_PRESETS[preset]!);
     const box = await bw.create({ preset, timeoutSec: 120 });
     for (const check of PRESET_CONTRACT[preset]) {
       const r = await box.exec(check.command);

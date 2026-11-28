@@ -4,6 +4,7 @@
  */
 import { execSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ensureImage } from "./images.js";
 import { Boxwell, RoutingError } from "../src/router.js";
 import { DockerProvider } from "../src/providers/docker.js";
 import { MockProvider } from "../src/providers/mock.js";
@@ -17,8 +18,8 @@ describe.skipIf(!dockerAvailable)("agent features on Docker", () => {
   const bw = new Boxwell({ providers: [new DockerProvider()] });
 
   beforeAll(() => {
-    execSync("docker pull -q alpine:3", { stdio: "ignore" });
-    execSync("docker pull -q python:3.12-alpine", { stdio: "ignore" });
+    ensureImage("alpine:3");
+    ensureImage("python:3.12-alpine");
   }, 300_000);
   afterAll(() => bw.destroyAll());
 

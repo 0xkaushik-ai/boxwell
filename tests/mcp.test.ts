@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ensureImage } from "./images.js";
 import { createBoxwellMcpServer } from "../src/mcp/server.js";
 import { MockProvider } from "../src/providers/mock.js";
 import { Boxwell } from "../src/router.js";
@@ -93,7 +94,7 @@ const dockerAvailable = (() => {
 })();
 
 describe.skipIf(!dockerAvailable)("boxwell-mcp over stdio with real Docker", () => {
-  beforeAll(() => { execSync("docker pull -q python:3.12-alpine", { stdio: "ignore" }); }, 300_000);
+  beforeAll(() => { ensureImage("python:3.12-alpine"); }, 300_000);
 
   it("drives a full agent workflow and cleans up when the client disconnects", async () => {
     const transport = new StdioClientTransport({
