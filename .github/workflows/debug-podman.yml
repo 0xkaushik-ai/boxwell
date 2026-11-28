@@ -1,0 +1,16 @@
+name: debug-podman
+on: pull_request
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set -x
+          id; podman --version; podman info --format '{{.Store.GraphDriverName}} rootless={{.Host.Security.Rootless}}'
+          podman pull -q docker.io/library/alpine:3
+          T='id; ls -ldn / /tmp; mkdir /work && echo MKDIR_OK || echo MKDIR_FAIL; touch /tmp/x && echo TMP_OK; grep CapEff /proc/self/status'
+          echo "== plain"; podman run --rm docker.io/library/alpine:3 sh -c "$T"
+          echo "== cap-drop ALL"; podman run --rm --cap-drop ALL docker.io/library/alpine:3 sh -c "$T"
+          echo "== boxwell flags"; podman run --rm --init --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --network none docker.io/library/alpine:3 sh -c "$T"
+          echo "== cap-drop ALL + DAC_OVERRIDE"; podman run --rm --cap-drop ALL --cap-add DAC_OVERRIDE docker.io/library/alpine:3 sh -c "$T"
+          echo "== cap-drop ALL + exec"; C=$(podman run -d --cap-drop ALL docker.io/library/alpine:3 sleep 60); podman exec $C sh -c "$T"; podman rm -f $C
