@@ -22,8 +22,10 @@
 | 6 | **Gate:** live verification of E2B + Daytona with real keys | ⏸️ Postponed (2026-11-28) — no API keys yet; E2B/Daytona adapters remain **unverified** against real APIs |
 | 7 | Core agent features | ✅ Done (2026-11-28) — Docker verified; E2B/Daytona parts unverified live |
 | 8 | Pause / resume | ⏸️ Waits for the live gate (needs keys) |
-| 9 | MCP server | ⏳ Next (recommended) |
-| 10–12 | Rest of **Stage 2 — MVP** (see roadmap below) | ⬜ |
+| 9 | MCP server | ✅ Done (2026-11-28) — verified over stdio with real Docker |
+| 10 | Benchmark harness | ⬜ |
+| 11 | Packaging (README, CI, npm) | ⬜ Needs open decisions (license, name, GitHub) |
+| 12 | 3rd provider | ⬜ |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ |
 
 ---
@@ -211,13 +213,69 @@ selection, automatic fallback, and usage/cost events. Adding a cloud provider = 
 - `listFiles` breaks on file names containing tab/newline characters (rare; documented).
 - Process logs are read whole (no tail/streaming yet).
 
+## Step 9 — MCP server ✅
+**Built**
+- `src/mcp/server.ts` — `createBoxwellMcpServer(bw, opts)` (MCP TypeScript SDK 1.32, zod 4). **13 tools:**
+  | Tool | Purpose |
+  |---|---|
+  | `sandbox_create` | image, internet, ports, timeoutSec, provider, env → `sandboxId` + chosen provider (router fallback applies) |
+  | `sandbox_exec` | run `sh -c`, returns exit code / duration / stdout / stderr |
+  | `sandbox_write_file` / `sandbox_read_file` | utf8 or base64; binary auto-detected on read |
+  | `sandbox_list_files` | directory listing |
+  | `sandbox_start_process` / `sandbox_list_processes` / `sandbox_process_logs` / `sandbox_kill_process` | background processes |
+  | `sandbox_get_port_url` | waits for the port to listen, returns URL + required headers |
+  | `sandbox_list` / `sandbox_destroy` | across all providers |
+  | `providers_status` | health + routing stats |
+  - Tool **annotations** (`readOnlyHint` / `destructiveHint`) so clients can auto-approve safe calls and confirm destructive ones.
+  - Errors are returned as readable tool errors (`isError`), never crash the server.
+  - Outputs truncated at 30k chars per stream (configurable) to protect the agent's context.
+  - Unknown sandbox IDs are resolved via `bw.list()` + `connect()` (survives server restarts).
+- `src/mcp/cli.ts` — `boxwell-mcp` stdio binary (`bin` in package.json; `npm run mcp` for dev).
+  - **Leak protection:** default sandbox lifetime 1h; all sandboxes created in the session are destroyed on disconnect / SIGINT / SIGTERM
+    (`BOXWELL_KEEP_ON_EXIT=1` to opt out).
+  - All diagnostics on **stderr** (stdout is the protocol).
+- Package version set to `0.1.0`.
+
+**Configuration (env)**
+| Var | Default |
+|---|---|
+| `BOXWELL_PROVIDERS` | `docker` + each cloud provider whose key is set |
+| `BOXWELL_STRATEGY` | `priority` |
+| `BOXWELL_DOCKER_IMAGE` | `python:3.12-alpine` |
+| `BOXWELL_DEFAULT_TIMEOUT_SEC` | `3600` |
+| `BOXWELL_KEEP_ON_EXIT` / `BOXWELL_DEBUG` | off |
+| `E2B_API_KEY`, `DAYTONA_API_KEY` | — |
+
+**Use it from an agent** (after `npm run build`)
+```bash
+# Claude Code
+claude mcp add boxwell -- node /home/shiiit/Boxwell/dist/mcp/cli.js
+```
+```json
+// Claude Desktop / Cursor (mcpServers config)
+{ "mcpServers": { "boxwell": { "command": "node", "args": ["/home/shiiit/Boxwell/dist/mcp/cli.js"],
+                                "env": { "BOXWELL_PROVIDERS": "docker" } } } }
+```
+
+**Tests** — **66 passed, 4 skipped**, stable, no leftover containers.
+- `tests/mcp.test.ts` — in-memory MCP client: tool list/schemas/annotations, full create→exec→files→list→destroy with fallback,
+  readable errors, truncation, provider status. **Stdio e2e:** spawns the real `boxwell-mcp` process, writes + runs Python,
+  lists files, starts `http.server`, fetches it from the host via `sandbox_get_port_url`, kills the process, and verifies a
+  deliberately left-over sandbox is **destroyed when the client disconnects**.
+- Compiled binary smoke-tested: `dist/mcp/cli.js` handshakes, lists 13 tools, cleans up on disconnect.
+
+**Known limitations**
+- MCP SDK + zod are regular dependencies of the core package for now; may split into a separate `boxwell-mcp` package at publish time (Step 11).
+- No MCP resources/prompts yet — tools only. Streaming exec output is not surfaced to the client (returned when the command finishes).
+
 ---
 
 ## How to run
 ```bash
 npm install
 npm run typecheck
-npm test        # 60 tests (+4 live cloud tests that run when keys are in .env)
+npm test        # 66 tests (+4 live cloud tests that run when keys are in .env)
 cp .env.example .env   # then add E2B_API_KEY / DAYTONA_API_KEY to run live tests
 npm run demo    # full walkthrough with simulated outage + fallback
+npm run build && node dist/mcp/cli.js   # MCP server over stdio (or: npm run mcp)
 ```

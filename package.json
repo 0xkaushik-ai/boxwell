@@ -1,6 +1,6 @@
 {
   "name": "boxwell",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "",
   "main": "dist/index.js",
   "directories": {
@@ -10,7 +10,8 @@
     "test": "vitest run",
     "build": "tsc",
     "typecheck": "tsc --noEmit && tsc --noEmit --ignoreConfig --target ES2022 --module nodenext --moduleResolution nodenext --strict --types node --skipLibCheck examples/demo.ts tests/*.ts",
-    "demo": "tsx examples/demo.ts"
+    "demo": "tsx examples/demo.ts",
+    "mcp": "tsx src/mcp/cli.ts"
   },
   "keywords": [],
   "author": "",
@@ -36,5 +37,12 @@
     "@daytonaio/sdk": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "bin": {
+    "boxwell-mcp": "dist/mcp/cli.js"
   }
 }
