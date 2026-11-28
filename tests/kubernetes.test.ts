@@ -1,6 +1,8 @@
 import { execSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { KubernetesProvider } from "../src/providers/kubernetes.js";
+import { isRetryableKubectlError, KubernetesProvider } from "../src/providers/kubernetes.js";
+import { Boxwell } from "../src/router.js";
+import { MockProvider } from "../src/providers/mock.js";
 import { runConformance } from "./conformance.js";
 
 /** Runs against the current kubectl context (e.g. `minikube start --cni=calico`); skips without a cluster. */
@@ -68,5 +70,35 @@ describe("KubernetesProvider pod spec (no cluster needed)", () => {
     expect(allow.spec.podSelector.matchLabels).toEqual({ "boxwell.io/sandbox": "1", "boxwell.io/internet": "true" });
     expect(allow.spec.policyTypes).toEqual(["Egress"]);
     expect(allow.spec.egress[0].to[0].ipBlock.except).toEqual(expect.arrayContaining(["10.0.0.0/8", "169.254.0.0/16", "192.168.0.0/16"]));
+  });
+});
+
+describe("KubernetesProvider error classification", () => {
+  it("an unreachable or unconfigured cluster is retryable, so the router falls back", () => {
+    for (const msg of [
+      "The connection to the server localhost:8080 was refused - did you specify the right host or port?",
+      "Unable to connect to the server: dial tcp 192.168.49.2:8443: i/o timeout",
+      "error: You must be logged in to the server (Unauthorized)",
+      'error: context "prod" does not exist',
+      "Error from server (ServiceUnavailable): the server is currently unable to handle the request",
+    ]) expect(isRetryableKubectlError(msg), msg).toBe(true);
+  });
+
+  it("bad requests stay fatal", () => {
+    for (const msg of [
+      'Error from server (NotFound): pods "bw-x" not found',
+      'The Pod "bw-x" is invalid: spec.containers[0].image: Required value',
+    ]) expect(isRetryableKubectlError(msg), msg).toBe(false);
+  });
+
+  it("falls back to the next provider when the cluster is unreachable", async () => {
+    // A kubectl that always fails like an unreachable API server.
+    const k8s = new KubernetesProvider({ kubectlPath: "sh", context: "unused" });
+    (k8s as unknown as { kubectl: () => Promise<unknown> }).kubectl = async () => ({
+      stdout: Buffer.from(""), code: 1, timedOut: false,
+      stderr: "The connection to the server localhost:8080 was refused - did you specify the right host or port?",
+    });
+    const bw = new Boxwell({ providers: [k8s, new MockProvider({ name: "local" })] });
+    expect((await bw.create()).provider).toBe("local");
   });
 });

@@ -338,13 +338,13 @@ export class KubernetesProvider implements SandboxProvider {
 
   private toError(context: string, stderr: string): ProviderError {
     const msg = stderr.trim();
-    return new ProviderError(`${context}: ${msg}`, this.name, isRetryable(msg));
+    return new ProviderError(`${context}: ${msg}`, this.name, isRetryableKubectlError(msg));
   }
 }
 
 /** API unreachable / overloaded / auth: another provider may work. NotFound, invalid specs: fatal. */
-function isRetryable(msg: string): boolean {
-  return /Unable to connect to the server|connection refused|i\/o timeout|TLS handshake timeout|context deadline exceeded|ServiceUnavailable|InternalError|the server is currently unable|Too ?Many ?Requests|etcdserver|Unauthorized|You must be logged in|Forbidden|exceeded quota/i.test(msg);
+export function isRetryableKubectlError(msg: string): boolean {
+  return /Unable to connect to the server|The connection to the server .* was refused|connection refused|dial tcp|no such host|i\/o timeout|TLS handshake timeout|context deadline exceeded|no configuration has been provided|current-context is not set|context .* does not exist|ServiceUnavailable|InternalError|the server is currently unable|Too ?Many ?Requests|etcdserver|Unauthorized|You must be logged in|Forbidden|exceeded quota/i.test(msg);
 }
 
 /** Waiting reasons that will not fix themselves (bad image name, image does not exist, bad config). */
