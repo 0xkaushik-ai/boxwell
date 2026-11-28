@@ -19,8 +19,51 @@
 | 3 | Router: strategies, fallback, logging (+ mock provider) | ✅ Done (2026-11-28) |
 | 4 | Demo script + end-to-end tests | ✅ Done (2026-11-28) — **POC complete** |
 | 5 | E2B, Daytona adapters | ✅ Built + unit-tested (2026-11-28) — live verification pending API keys |
-| 6 | Live verification with real keys, then POC summary / discussion | ⏳ Next |
-| Later | MCP server, npm publish, hosted gateway | ⬜ |
+| 6 | **Gate:** live verification of E2B + Daytona with real keys | ⏸️ Postponed (2026-11-28) — no API keys yet; E2B/Daytona adapters remain **unverified** against real APIs |
+| 7 | Core agent features | ✅ Done (2026-11-28) — Docker verified; E2B/Daytona parts unverified live |
+| 8 | Pause / resume | ⏸️ Waits for the live gate (needs keys) |
+| 9 | MCP server | ⏳ Next (recommended) |
+| 10–12 | Rest of **Stage 2 — MVP** (see roadmap below) | ⬜ |
+| Later | **Stage 3 — Product:** hosted gateway | ⬜ |
+
+---
+
+## Roadmap beyond the POC (agreed 2026-11-28)
+
+> POC answered *"can this work?"* — the MVP must answer *"will anyone use it?"*.
+> Ship an **open-source SDK + MCP server** to real developers first; hosted gateway / billing only after traction.
+
+### Gate — Step 6: Live verification (~1 day) ⏸️ Postponed
+> **2026-11-28:** postponed — no E2B/Daytona keys yet. Work continues Docker-first (Steps 7, 9, 11 need no keys).
+> Adapters are checked against real SDK *types* + fakes only. Run this gate as soon as keys exist; Step 8 (pause/resume) waits for it.
+- Add `E2B_API_KEY` / `DAYTONA_API_KEY` to `.env`, run `npm test` (4 live tests).
+- Fix whatever the real APIs reveal; record real cold-start / exec latencies.
+- **Exit criteria:** live tests green on both providers.
+
+### Stage 2 — MVP (~2–4 weeks)
+| Step | Work | Why |
+|---|---|---|
+| 7 | **Core agent features:** background processes, exposed ports / preview URLs, list + reconnect sandboxes, list files/dirs | Real agents run dev servers and long jobs, not just one-shot commands — biggest current gap |
+| 8 | **Pause / resume** (`persist` capability) on E2B + Daytona | Long agent sessions; makes capability routing meaningful |
+| 9 | **MCP server** (`boxwell-mcp`) | Strongest distribution hook: any agent (Claude, Cursor, …) uses any sandbox, zero code |
+| 10 | **Benchmark harness:** cold start, exec latency, failure rate, cost per provider | Real data for the `fastest` strategy; seed of a public leaderboard (differentiator) |
+| 11 | **Packaging:** README/docs, CI (GitHub Actions), versioning, npm publish | Adoption is impossible without it |
+| 12 | **3rd provider** (Modal or Vercel Sandbox) | Three providers make the router's value obvious |
+
+**Exit criteria:** published on npm, MCP server usable from at least one agent client, 3 providers live-tested, benchmark numbers published.
+
+### Stage 3 — Product (only after real usage / demand)
+- Hosted HTTP gateway: one Boxwell API key, provider keys held server-side
+- Usage metering + unified billing (markup model), dashboard
+- Public provider leaderboard (latency, reliability, price)
+
+### Open decisions (needed before Stage 2)
+| Decision | Recommendation | Status |
+|---|---|---|
+| Open source vs closed | Open source (MIT or Apache-2.0) | ❓ |
+| Name availability (`boxwell` on npm / GitHub) | Check before publishing | ❓ |
+| First target user | Individual agent developers (simplest to reach) | ❓ |
+| GitHub repo location | Needed for CI + publishing | ❓ |
 
 ---
 
@@ -134,13 +177,47 @@ selection, automatic fallback, and usage/cost events. Adding a cloud provider = 
 - `pricing` is not hard-coded for either vendor (prices change; set it per your plan for the `cheapest` strategy).
 - `gpu: false` for both for now — GPU request options are not wired up yet.
 
+## Step 7 — Core agent features ✅
+**Built**
+- **Interface** (`src/types.ts`): `Capabilities.ports`, `Requirements.ports`, `CreateOptions.ports`, new types `PortUrl`, `FileEntry`, `ProcessInfo`;
+  providers must now implement `list()` and (if `ports: true`) `getPortUrl()`.
+- **`src/sandbox.ts`** (Sandbox handle moved out of the router). Features built **once, on top of `exec`** using only POSIX sh + busybox/coreutils,
+  so every provider behaves identically:
+  - **Background processes:** `startProcess(cmd, {cwd, env})`, `listProcesses()`, `getProcess()`, `processLogs()`, `waitForProcess()`,
+    `killProcess()` (SIGTERM → SIGKILL, whole process group via `setsid`). State lives in `/tmp/.boxwell/procs/<id>/` (pid, cmd, out, err, exit).
+    Process IDs are validated (no path traversal / injection).
+  - **Files:** `listFiles(dir)` → name, path, type (`file`/`dir`/`symlink`/`other`), size; includes hidden files; handles spaces/quotes.
+  - **Ports:** `waitForPort(port)` (polls `/proc/net/tcp*` for LISTEN — no `nc`/bash needed), `getPortUrl(port)`.
+- **Router** (`src/router.ts`): `bw.list()` across all providers (a failing provider is reported in `errors`, not fatal);
+  `bw.connect(provider, id)` re-attaches after a restart / from another process (not tracked by `destroyAll`);
+  `ports: [...]` automatically adds `requires: { ports: true }`.
+- **Providers**
+  - Docker: `--init` added (reaps orphaned background processes — without it they linger as zombies and look "running");
+    ports published on **127.0.0.1 only** to a random host port; `getPortUrl` via `docker port`; `list` via labels + `docker inspect`.
+    Exposing ports **requires `internet: true`** — Docker can't publish from network `none`, and we refuse to silently turn networking on.
+  - E2B: tags `metadata.boxwell=1`; `list` via paginated `Sandbox.list` filtered by tag; `getPortUrl` → `https://<sbx.getHost(port)>`.
+  - Daytona: tags `labels.boxwell=1`; `list` via `client.list({labels})`; `getPortUrl` → `getPreviewLink` + `X-Daytona-Preview-Token` header.
+  - Mock: `list`, optional `ports` capability.
+
+**Tests** — **60 passed, 4 skipped** (skipped = live cloud), stable across repeated runs, no leftover containers.
+- `tests/agent-features.test.ts` (10, real Docker): file listing edge cases; background process status/logs/exit code/cwd/env;
+  killing a whole child tree; malicious process IDs rejected; **real Python dev server** → `waitForPort` → `getPortUrl` → `fetch` from the host returns the page;
+  port-wait timeout; ports-without-network refused; list + reconnect from a second router instance; ports routing + partial `list()` failure (mock).
+- Cloud fakes extended: tag/list/port-URL tests for E2B and Daytona; SDK compat check still green.
+
+**Known limitations**
+- E2B/Daytona: background processes rely on `setsid` + `nohup`-style detachment surviving the end of the exec call. Verified on Docker only —
+  **check in the live gate**; if a provider kills them, switch that adapter to its native background API (E2B `background: true`, Daytona async sessions).
+- `listFiles` breaks on file names containing tab/newline characters (rare; documented).
+- Process logs are read whole (no tail/streaming yet).
+
 ---
 
 ## How to run
 ```bash
 npm install
 npm run typecheck
-npm test        # 48 tests (+4 live cloud tests that run when keys are in .env)
+npm test        # 60 tests (+4 live cloud tests that run when keys are in .env)
 cp .env.example .env   # then add E2B_API_KEY / DAYTONA_API_KEY to run live tests
 npm run demo    # full walkthrough with simulated outage + fallback
 ```

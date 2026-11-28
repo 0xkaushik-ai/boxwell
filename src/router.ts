@@ -1,12 +1,13 @@
+import { Sandbox } from "./sandbox.js";
 import {
   ProviderError,
   type CreateOptions,
-  type ExecOptions,
-  type ExecResult,
   type Requirements,
   type SandboxInfo,
   type SandboxProvider,
 } from "./types.js";
+
+export { Sandbox } from "./sandbox.js";
 
 /**
  * - "priority":    try providers in the order given (default)
@@ -55,56 +56,6 @@ export class RoutingError extends Error {
   }
 }
 
-/** A live sandbox bound to the provider that created it. */
-export class Sandbox {
-  readonly id: string;
-  readonly provider: string;
-  readonly createdAt: Date;
-  private destroyed = false;
-
-  constructor(
-    readonly info: SandboxInfo,
-    private readonly impl: SandboxProvider,
-    private readonly router: Boxwell,
-  ) {
-    this.id = info.id;
-    this.provider = info.provider;
-    this.createdAt = info.createdAt;
-  }
-
-  async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
-    const start = Date.now();
-    const r = await this.impl.exec(this.id, command, opts);
-    this.router.emit({ type: "exec", provider: this.provider, sandboxId: this.id, command, exitCode: r.exitCode, durationMs: Date.now() - start });
-    return r;
-  }
-
-  writeFile(path: string, content: string | Uint8Array): Promise<void> {
-    return this.impl.writeFile(this.id, path, content);
-  }
-
-  async readFile(path: string): Promise<Uint8Array> {
-    return this.impl.readFile(this.id, path);
-  }
-
-  async readText(path: string): Promise<string> {
-    return new TextDecoder().decode(await this.readFile(path));
-  }
-
-  async destroy(): Promise<void> {
-    if (this.destroyed) return;
-    await this.impl.destroy(this.id);
-    this.destroyed = true;
-    this.router.onDestroyed(this);
-    const lifetimeMs = Date.now() - this.createdAt.getTime();
-    const price = this.impl.pricing?.usdPerSecond;
-    this.router.emit({
-      type: "destroy", provider: this.provider, sandboxId: this.id, lifetimeMs,
-      estimatedCostUsd: price === undefined ? undefined : (lifetimeMs / 1000) * price,
-    });
-  }
-}
-
 /** The router: one API in front of many sandbox providers. */
 export class Boxwell {
   private readonly providers: SandboxProvider[];
@@ -133,7 +84,10 @@ export class Boxwell {
 
   /** Create a sandbox on the best available provider, falling back on retryable errors. */
   async create(opts: RouteOptions = {}): Promise<Sandbox> {
-    const { provider, requires, ...createOpts } = opts;
+    const { provider, ...createOpts } = opts;
+    // Asking for ports implies the provider must be able to expose them.
+    const requires: Requirements = { ...opts.requires, ...(opts.ports?.length ? { ports: true } : {}) };
+    delete (createOpts as RouteOptions).requires;
     const candidates = this.candidates(provider, requires);
     if (!candidates.length) {
       throw new RoutingError(`no provider matches ${JSON.stringify({ provider, requires })}`, []);
@@ -151,7 +105,7 @@ export class Boxwell {
         s.totalCreateMs += durationMs;
         s.coolingDownUntil = undefined;
         this.emit({ type: "create", provider: p.name, sandboxId: info.id, durationMs, attempt: i + 1 });
-        const box = new Sandbox(info, p, this);
+        const box = new Sandbox(info, p, this.hooks);
         this.live.add(box);
         return box;
       } catch (e) {
@@ -167,6 +121,30 @@ export class Boxwell {
       }
     }
     throw new RoutingError(`all providers failed: ${attempts.map((a) => `${a.provider} (${a.error})`).join("; ")}`, attempts);
+  }
+
+  /**
+   * Re-attach to an existing sandbox (e.g. created by another process or before a restart).
+   * Not tracked by destroyAll(): you own its lifetime.
+   */
+  async connect(providerName: string, sandboxId: string): Promise<Sandbox> {
+    const p = this.providers.find((x) => x.name === providerName);
+    if (!p) throw new RoutingError(`unknown provider: ${providerName}`, []);
+    const info = (await p.list()).find((x) => x.id === sandboxId);
+    if (!info) throw new ProviderError(`no live Boxwell sandbox ${sandboxId} on ${providerName}`, providerName, false);
+    return new Sandbox(info, p, this.hooks);
+  }
+
+  /** Live Boxwell sandboxes across all providers. A failing provider is reported, not fatal. */
+  async list(): Promise<{ sandboxes: SandboxInfo[]; errors: { provider: string; error: string }[] }> {
+    const results = await Promise.allSettled(this.providers.map((p) => p.list()));
+    const sandboxes: SandboxInfo[] = [];
+    const errors: { provider: string; error: string }[] = [];
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") sandboxes.push(...r.value);
+      else errors.push({ provider: this.providers[i].name, error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+    });
+    return { sandboxes, errors };
   }
 
   /** Destroy every sandbox this router created and has not destroyed yet. */
@@ -194,17 +172,16 @@ export class Boxwell {
     return Object.fromEntries(this.providers.map((p, i) => [p.name, results[i]]));
   }
 
-  // --- internals (package-private) -----------------------------------------
+  // --- internals -----------------------------------------------------------
 
-  /** @internal */
-  emit(e: BoxwellEvent): void {
+  private emit(e: BoxwellEvent): void {
     try { this.onEvent?.(e); } catch { /* a broken logger must never break routing */ }
   }
 
-  /** @internal */
-  onDestroyed(box: Sandbox): void {
-    this.live.delete(box);
-  }
+  private readonly hooks = {
+    emit: (e: BoxwellEvent) => this.emit(e),
+    onDestroyed: (box: Sandbox) => { this.live.delete(box); },
+  };
 
   private candidates(provider?: string, requires: Requirements = {}): SandboxProvider[] {
     let list = this.providers.filter((p) =>

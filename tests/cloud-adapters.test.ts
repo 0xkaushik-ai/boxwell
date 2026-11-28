@@ -38,6 +38,7 @@ describe("wrapCommand (executed by a real sh)", () => {
 function fakeE2B() {
   const calls: { create: [string, Record<string, unknown>][]; killed: string[] } = { create: [], killed: [] };
   const live = new Map<string, E2BSandboxLike>();
+  const meta = new Map<string, Record<string, string>>();
   let createError: Error | undefined;
   let n = 0;
 
@@ -45,6 +46,7 @@ function fakeE2B() {
     const files = new Map<string, Uint8Array>();
     return {
       sandboxId: id,
+      getHost: (port: number) => `${port}-${id}.e2b.app`,
       commands: {
         async run(cmd, opts) {
           if (cmd === "fail") throw named("CommandExitError", "exit 2", { exitCode: 2, stdout: "o", stderr: "e" });
@@ -72,6 +74,7 @@ function fakeE2B() {
         if (createError) throw createError;
         const box = makeBox(`e2b-${++n}`);
         live.set(box.sandboxId, box);
+        meta.set(box.sandboxId, opts.metadata as Record<string, string>);
         return box;
       },
       async connect(id) {
@@ -80,7 +83,19 @@ function fakeE2B() {
         return b;
       },
       async kill(id) { calls.killed.push(id); return live.delete(id); },
-      list: () => ({ nextItems: async () => [] }),
+      list: (opts) => {
+        let done = false;
+        const want = (opts.query as { metadata?: Record<string, string> } | undefined)?.metadata ?? {};
+        return {
+          get hasNext() { return !done; },
+          async nextItems() {
+            done = true;
+            return [...live.keys()]
+              .filter((id) => Object.entries(want).every(([k, v]) => meta.get(id)?.[k] === v))
+              .map((id) => ({ sandboxId: id, startedAt: new Date(), metadata: meta.get(id)! }));
+          },
+        };
+      },
     },
   };
   return { sdk, calls, live, failCreateWith: (e?: Error) => { createError = e; } };
@@ -93,7 +108,7 @@ describe("E2BProvider (fake SDK)", () => {
     await p.create({ env: { A: "1" }, timeoutSec: 30, resources: { cpu: 2, memoryMb: 1024 }, metadata: { t: "x" } });
     await p.create({ image: "my-template", internet: true });
     expect(f.calls.create[0]).toEqual(["base", expect.objectContaining({
-      apiKey: "k", envs: { A: "1" }, timeoutMs: 30_000, cpuCount: 2, memoryMB: 1024, metadata: { t: "x" }, allowInternetAccess: false,
+      apiKey: "k", envs: { A: "1" }, timeoutMs: 30_000, cpuCount: 2, memoryMB: 1024, metadata: { t: "x", boxwell: "1" }, allowInternetAccess: false,
     })]);
     expect(f.calls.create[1]).toEqual(["my-template", expect.objectContaining({ allowInternetAccess: true })]);
   });
@@ -152,6 +167,14 @@ describe("E2BProvider (fake SDK)", () => {
     if (saved !== undefined) process.env.E2B_API_KEY = saved;
   });
 
+  it("lists only Boxwell sandboxes (tag stripped) and builds port URLs", async () => {
+    const f = fakeE2B();
+    const p = new E2BProvider({ sdk: f.sdk, apiKey: "k" });
+    const { id } = await p.create({ metadata: { team: "a" } });
+    expect(await p.list()).toEqual([expect.objectContaining({ id, provider: "e2b", metadata: { team: "a" } })]);
+    expect(await p.getPortUrl(id, 3000)).toEqual({ port: 3000, url: `https://3000-${id}.e2b.app` });
+  });
+
   it("router falls back from a rate-limited E2B to another provider", async () => {
     const f = fakeE2B();
     f.failCreateWith(named("RateLimitError", "429"));
@@ -178,11 +201,14 @@ function fakeDaytona() {
     }
   };
 
-  const makeBox = (id: string): DaytonaSandboxLike => {
+  const makeBox = (id: string, labels: Record<string, string>): DaytonaSandboxLike => {
     const files = new Map<string, Buffer>();
     const pending = new Map<string, string>();
     return {
       id,
+      labels,
+      createdAt: "2026-11-28T10:00:00Z",
+      async getPreviewLink(port: number) { return { url: `https://${port}-${id}.proxy.daytona.works`, token: "tok" }; },
       process: {
         async executeCommand(c) { calls.commands.push(c); return { exitCode: 0, result: "" }; },
         async createSession(s) { calls.sessions.add(s); },
@@ -224,7 +250,7 @@ function fakeDaytona() {
     async create(params) {
       calls.create.push(params);
       if (createError) throw createError;
-      const b = makeBox(`dt-${++n}`);
+      const b = makeBox(`dt-${++n}`, params.labels as Record<string, string>);
       live.set(b.id, b);
       return b;
     },
@@ -233,7 +259,11 @@ function fakeDaytona() {
       if (!b) throw named("DaytonaNotFoundError", `no sandbox ${id}`);
       return b;
     },
-    list: async function* () { /* empty */ },
+    list: async function* (q) {
+      for (const b of live.values()) {
+        if (Object.entries(q?.labels ?? {}).every(([k, v]) => b.labels[k] === v)) yield b;
+      }
+    },
   };
   return { client, calls, live, failCreateWith: (e?: Error) => { createError = e; } };
 }
@@ -285,6 +315,17 @@ describe("DaytonaProvider (fake SDK)", () => {
     expect(f.calls.commands).toContain("mkdir -p '/work/my dir'");
     expect(Array.from(await p.readFile(id, "/work/my dir/a.bin"))).toEqual([0, 255, 10]);
     await expect(p.readFile(id, "/nope")).rejects.toMatchObject({ retryable: false });
+  });
+
+  it("tags, lists and builds preview URLs with the auth header", async () => {
+    const f = fakeDaytona();
+    const p = new DaytonaProvider({ client: f.client });
+    const { id } = await p.create({ metadata: { team: "a" } });
+    expect(f.calls.create[0]).toMatchObject({ labels: { team: "a", boxwell: "1" } });
+    expect(await p.list()).toEqual([{ id, provider: "daytona", createdAt: new Date("2026-11-28T10:00:00Z"), metadata: { team: "a" } }]);
+    expect(await p.getPortUrl(id, 8080)).toEqual({
+      port: 8080, url: `https://8080-${id}.proxy.daytona.works`, headers: { "X-Daytona-Preview-Token": "tok" },
+    });
   });
 
   it("classifies errors and treats destroy of a missing sandbox as success", async () => {

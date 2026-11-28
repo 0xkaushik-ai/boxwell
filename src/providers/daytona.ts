@@ -5,6 +5,7 @@ import {
   type CreateOptions,
   type ExecOptions,
   type ExecResult,
+  type PortUrl,
   type Pricing,
   type SandboxInfo,
   type SandboxProvider,
@@ -14,6 +15,9 @@ import { dirname, errorMessage, errorName, isNetworkError, loadSdk, shq, toBytes
 /** The subset of `@daytonaio/sdk` this adapter uses (lets tests inject a fake). */
 export interface DaytonaSandboxLike {
   id: string;
+  labels: Record<string, string>;
+  createdAt?: string;
+  getPreviewLink(port: number): Promise<{ url: string; token: string }>;
   process: {
     executeCommand(command: string, cwd?: string, env?: Record<string, string>, timeout?: number): Promise<{ exitCode: number; result: string }>;
     createSession(sessionId: string): Promise<void>;
@@ -33,7 +37,7 @@ export interface DaytonaSandboxLike {
 export interface DaytonaClientLike {
   create(params: Record<string, unknown>): Promise<DaytonaSandboxLike>;
   get(id: string): Promise<DaytonaSandboxLike>;
-  list(query?: Record<string, unknown>): AsyncIterableIterator<unknown>;
+  list(query?: { labels?: Record<string, string>; limit?: number }): AsyncIterableIterator<DaytonaSandboxLike>;
 }
 
 export interface DaytonaProviderOptions {
@@ -49,6 +53,13 @@ export interface DaytonaProviderOptions {
   client?: DaytonaClientLike;
 }
 
+/** Tag stored on every sandbox Boxwell creates, so list() returns only ours. */
+const TAG_KEY = "boxwell";
+const stripTag = (m?: Record<string, string>) => {
+  const { [TAG_KEY]: _tag, ...rest } = m ?? {};
+  return rest;
+};
+
 const RETRYABLE = new Set([
   "DaytonaRateLimitError", "DaytonaTimeoutError", "DaytonaInternalServerError", "DaytonaBadGatewayError",
   "DaytonaServiceUnavailableError", "DaytonaConnectionError", "DaytonaConnectionTimeoutError",
@@ -58,7 +69,7 @@ const RETRYABLE = new Set([
 /** Daytona adapter. Requires `npm install @daytonaio/sdk`. */
 export class DaytonaProvider implements SandboxProvider {
   readonly name = "daytona";
-  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true };
+  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true };
   readonly pricing?: Pricing;
 
   private readonly opts: DaytonaProviderOptions;
@@ -75,7 +86,7 @@ export class DaytonaProvider implements SandboxProvider {
     const client = await this.load();
     const base: Record<string, unknown> = {
       envVars: opts.env,
-      labels: opts.metadata,
+      labels: { ...opts.metadata, [TAG_KEY]: "1" },
       networkBlockAll: !(opts.internet ?? false),
       ephemeral: true, // deleted as soon as it stops
       ttlMinutes: opts.timeoutSec ? Math.max(1, Math.ceil(opts.timeoutSec / 60)) : undefined,
@@ -169,6 +180,29 @@ export class DaytonaProvider implements SandboxProvider {
       if (!/NotFound|Gone/.test(errorName(cause))) throw e instanceof ProviderError ? e : this.toError("destroy", e);
     } finally {
       this.boxes.delete(id);
+    }
+  }
+
+  async list(): Promise<SandboxInfo[]> {
+    const client = await this.load();
+    try {
+      const out: SandboxInfo[] = [];
+      for await (const s of client.list({ labels: { [TAG_KEY]: "1" } })) {
+        out.push({ id: s.id, provider: this.name, createdAt: s.createdAt ? new Date(s.createdAt) : new Date(0), metadata: stripTag(s.labels) });
+      }
+      return out;
+    } catch (e) {
+      throw this.toError("list", e);
+    }
+  }
+
+  async getPortUrl(id: string, port: number): Promise<PortUrl> {
+    const sbx = await this.get(id);
+    try {
+      const link = await sbx.getPreviewLink(port);
+      return { port, url: link.url, headers: link.token ? { "X-Daytona-Preview-Token": link.token } : undefined };
+    } catch (e) {
+      throw this.toError(`getPortUrl ${port}`, e);
     }
   }
 

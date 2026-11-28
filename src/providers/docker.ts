@@ -5,6 +5,7 @@ import {
   type CreateOptions,
   type ExecOptions,
   type ExecResult,
+  type PortUrl,
   type SandboxInfo,
   type SandboxProvider,
 } from "../types.js";
@@ -41,7 +42,7 @@ const LABEL = "boxwell.sandbox=1";
  */
 export class DockerProvider implements SandboxProvider {
   readonly name = "docker";
-  readonly capabilities: Capabilities = { persist: false, gpu: false, internet: true };
+  readonly capabilities: Capabilities = { persist: false, gpu: false, internet: true, ports: true };
 
   private readonly docker: string;
   private readonly defaultImage: string;
@@ -54,8 +55,13 @@ export class DockerProvider implements SandboxProvider {
   }
 
   async create(opts: CreateOptions = {}): Promise<SandboxInfo> {
+    if (opts.ports?.length && !opts.internet) {
+      // Docker cannot publish ports from a container on network "none".
+      throw new ProviderError("docker: exposing ports requires internet: true (network 'none' blocks port publishing)", this.name, false);
+    }
     const args = [
       "run", "-d", "--rm",
+      "--init", // reaps orphaned background processes (otherwise they linger as zombies)
       "--label", LABEL,
       "--pids-limit", String(this.pidsLimit),
       "--security-opt", "no-new-privileges",
@@ -66,6 +72,8 @@ export class DockerProvider implements SandboxProvider {
     if (opts.resources?.memoryMb) args.push("--memory", `${opts.resources.memoryMb}m`);
     for (const [k, v] of Object.entries(opts.env ?? {})) args.push("-e", `${k}=${v}`);
     for (const [k, v] of Object.entries(opts.metadata ?? {})) args.push("--label", `boxwell.meta.${k}=${v}`);
+    // Publish on localhost only, to a random free host port.
+    for (const port of opts.ports ?? []) args.push("-p", `127.0.0.1::${port}`);
 
     // The container's main process controls its lifetime: with --rm it is
     // removed automatically when the timeout elapses, even if we crash.
@@ -122,6 +130,33 @@ export class DockerProvider implements SandboxProvider {
     if (res.code !== 0 && !/No such container/i.test(res.stderr)) {
       throw this.toError("destroy failed", res.stderr);
     }
+  }
+
+  async list(): Promise<SandboxInfo[]> {
+    const ids = await this.run(["ps", "-q", "--no-trunc", "--filter", `label=${LABEL}`]);
+    if (ids.code !== 0) throw this.toError("list failed", ids.stderr);
+    const list = ids.stdout.toString().split("\n").filter(Boolean);
+    if (!list.length) return [];
+    const res = await this.run(["inspect", ...list]);
+    if (res.code !== 0) throw this.toError("list failed", res.stderr);
+    const items = JSON.parse(res.stdout.toString()) as { Id: string; Created: string; Config: { Labels: Record<string, string> | null } }[];
+    return items.map((c) => {
+      const metadata: Record<string, string> = {};
+      for (const [k, v] of Object.entries(c.Config.Labels ?? {})) {
+        if (k.startsWith("boxwell.meta.")) metadata[k.slice("boxwell.meta.".length)] = v;
+      }
+      return { id: c.Id, provider: this.name, createdAt: new Date(c.Created), metadata };
+    });
+  }
+
+  async getPortUrl(id: string, port: number): Promise<PortUrl> {
+    const res = await this.run(["port", id, `${port}/tcp`]);
+    this.throwIfDaemonError(res);
+    const hostPort = res.stdout.toString().split("\n").find((l) => l.startsWith("127.0.0.1:"));
+    if (res.code !== 0 || !hostPort) {
+      throw new ProviderError(`docker: port ${port} was not exposed; pass ports: [${port}] (and internet: true) to create()`, this.name, false);
+    }
+    return { port, url: `http://${hostPort.trim()}` };
   }
 
   async healthCheck(): Promise<boolean> {

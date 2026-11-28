@@ -5,6 +5,7 @@ import {
   type ExecOptions,
   type ExecResult,
   type Pricing,
+  type PortUrl,
   type SandboxInfo,
   type SandboxProvider,
 } from "../types.js";
@@ -33,12 +34,12 @@ export class MockProvider implements SandboxProvider {
   /** Mutable at runtime so tests can flip behaviour mid-run. */
   config: MockProviderOptions;
 
-  private readonly boxes = new Map<string, { env: Record<string, string>; files: Map<string, Uint8Array> }>();
+  private readonly boxes = new Map<string, { info: SandboxInfo; env: Record<string, string>; files: Map<string, Uint8Array> }>();
   private seq = 0;
 
   constructor(opts: MockProviderOptions = {}) {
     this.name = opts.name ?? "mock";
-    this.capabilities = { persist: false, gpu: false, internet: false, ...opts.capabilities };
+    this.capabilities = { persist: false, gpu: false, internet: false, ports: false, ...opts.capabilities } as Capabilities;
     this.pricing = opts.pricing;
     this.config = opts;
   }
@@ -53,8 +54,9 @@ export class MockProvider implements SandboxProvider {
       throw new ProviderError(`${this.name}: simulated ${this.config.failCreate} failure`, this.name, this.config.failCreate === "retryable");
     }
     const id = `${this.name}-${++this.seq}`;
-    this.boxes.set(id, { env: { ...opts.env }, files: new Map() });
-    return { id, provider: this.name, createdAt: new Date(), metadata: opts.metadata };
+    const info: SandboxInfo = { id, provider: this.name, createdAt: new Date(), metadata: opts.metadata };
+    this.boxes.set(id, { info, env: { ...opts.env }, files: new Map() });
+    return info;
   }
 
   async exec(id: string, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
@@ -78,6 +80,16 @@ export class MockProvider implements SandboxProvider {
 
   async destroy(id: string): Promise<void> {
     this.boxes.delete(id);
+  }
+
+  async list(): Promise<SandboxInfo[]> {
+    return [...this.boxes.values()].map((b) => b.info);
+  }
+
+  async getPortUrl(id: string, port: number): Promise<PortUrl> {
+    this.get(id);
+    if (!this.capabilities.ports) throw new ProviderError(`${this.name}: ports not supported`, this.name, false);
+    return { port, url: `http://${id}.mock.local:${port}` };
   }
 
   async healthCheck(): Promise<boolean> {

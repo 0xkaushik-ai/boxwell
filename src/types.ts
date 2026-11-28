@@ -14,6 +14,8 @@ export interface Capabilities {
   gpu: boolean;
   /** Outbound internet access can be enabled. */
   internet: boolean;
+  /** Ports inside the sandbox can be reached from outside (preview URLs). */
+  ports: boolean;
   /** Maximum lifetime of one sandbox in seconds (undefined = no limit). */
   maxLifetimeSec?: number;
 }
@@ -24,7 +26,7 @@ export interface Pricing {
 }
 
 /** Requirements a caller can put on a sandbox; matched against Capabilities. */
-export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "internet">>;
+export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "internet" | "ports">>;
 
 export interface CreateOptions {
   /** Template/image name, e.g. "python:3.12". Providers map this to their own concept. */
@@ -39,6 +41,12 @@ export interface CreateOptions {
   internet?: boolean;
   /** Free-form labels for tracking/billing. */
   metadata?: Record<string, string>;
+  /**
+   * Ports you will want to reach from outside (see Sandbox.getPortUrl).
+   * Some providers (Docker) must know them at create time; others ignore this.
+   * Setting it implies `requires: { ports: true }` when routing.
+   */
+  ports?: number[];
 }
 
 export interface ExecOptions {
@@ -65,6 +73,35 @@ export interface SandboxInfo {
   metadata?: Record<string, string>;
 }
 
+/** A URL that reaches a port inside the sandbox. */
+export interface PortUrl {
+  port: number;
+  url: string;
+  /** Headers required to access the URL (e.g. a provider auth token), if any. */
+  headers?: Record<string, string>;
+}
+
+/** Entry returned by Sandbox.listFiles. */
+export interface FileEntry {
+  name: string;
+  path: string;
+  type: "file" | "dir" | "symlink" | "other";
+  /** Size in bytes (0 for non-regular files). */
+  size: number;
+}
+
+/** A background process started with Sandbox.startProcess. */
+export interface ProcessInfo {
+  /** Boxwell process ID (stable across providers). */
+  id: string;
+  /** OS pid inside the sandbox. */
+  pid: number;
+  command: string;
+  running: boolean;
+  /** Set once the process has exited on its own; undefined while running or if killed. */
+  exitCode?: number;
+}
+
 /** Low-level provider adapter. One implementation per vendor. */
 export interface SandboxProvider {
   readonly name: string;
@@ -77,6 +114,10 @@ export interface SandboxProvider {
   writeFile(id: string, path: string, content: string | Uint8Array): Promise<void>;
   readFile(id: string, path: string): Promise<Uint8Array>;
   destroy(id: string): Promise<void>;
+  /** Live sandboxes created by Boxwell on this provider (used for reconnecting). */
+  list(): Promise<SandboxInfo[]>;
+  /** URL for a port inside the sandbox. Required when capabilities.ports is true. */
+  getPortUrl?(id: string, port: number): Promise<PortUrl>;
   /** Cheap reachability check used for routing/fallback decisions. */
   healthCheck(): Promise<boolean>;
 }

@@ -4,6 +4,7 @@ import {
   type CreateOptions,
   type ExecOptions,
   type ExecResult,
+  type PortUrl,
   type Pricing,
   type SandboxInfo,
   type SandboxProvider,
@@ -13,6 +14,7 @@ import { errorMessage, errorName, isNetworkError, loadSdk, toBytes } from "./uti
 /** The subset of the `e2b` SDK this adapter uses (lets tests inject a fake). */
 export interface E2BSandboxLike {
   sandboxId: string;
+  getHost(port: number): string;
   commands: {
     run(cmd: string, opts: {
       cwd?: string; envs?: Record<string, string>; timeoutMs?: number;
@@ -30,7 +32,10 @@ export interface E2BSdkLike {
     create(template: string, opts: Record<string, unknown>): Promise<E2BSandboxLike>;
     connect(id: string, opts: Record<string, unknown>): Promise<E2BSandboxLike>;
     kill(id: string, opts: Record<string, unknown>): Promise<boolean>;
-    list(opts: Record<string, unknown>): { nextItems(): Promise<unknown[]> };
+    list(opts: Record<string, unknown>): {
+      hasNext: boolean;
+      nextItems(): Promise<{ sandboxId: string; startedAt: Date; metadata: Record<string, string> }[]>;
+    };
   };
 }
 
@@ -47,6 +52,13 @@ export interface E2BProviderOptions {
   sdk?: E2BSdkLike;
 }
 
+/** Tag stored on every sandbox Boxwell creates, so list() returns only ours. */
+const TAG_KEY = "boxwell";
+const stripTag = (m?: Record<string, string>) => {
+  const { [TAG_KEY]: _tag, ...rest } = m ?? {};
+  return rest;
+};
+
 // Errors that mean "this provider can't serve you right now" — another provider may succeed.
 const RETRYABLE = new Set([
   "RateLimitError", "ServiceBusyError", "TimeoutError", "SandboxUnreachableError",
@@ -56,7 +68,7 @@ const RETRYABLE = new Set([
 /** E2B (Firecracker microVM) adapter. Requires `npm install e2b`. */
 export class E2BProvider implements SandboxProvider {
   readonly name = "e2b";
-  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, maxLifetimeSec: 86_400 };
+  readonly capabilities: Capabilities = { persist: true, gpu: false, internet: true, ports: true, maxLifetimeSec: 86_400 };
   readonly pricing?: Pricing;
 
   private readonly apiKey?: string;
@@ -79,7 +91,7 @@ export class E2BProvider implements SandboxProvider {
       const sbx = await sdk.Sandbox.create(opts.image ?? this.defaultTemplate, {
         apiKey: this.apiKey,
         envs: opts.env,
-        metadata: opts.metadata,
+        metadata: { ...opts.metadata, [TAG_KEY]: "1" },
         timeoutMs: opts.timeoutSec ? opts.timeoutSec * 1000 : undefined,
         cpuCount: opts.resources?.cpu,
         memoryMB: opts.resources?.memoryMb,
@@ -144,6 +156,27 @@ export class E2BProvider implements SandboxProvider {
     } finally {
       this.boxes.delete(id);
     }
+  }
+
+  async list(): Promise<SandboxInfo[]> {
+    const sdk = await this.load();
+    try {
+      const pager = sdk.Sandbox.list({ apiKey: this.apiKey, query: { metadata: { [TAG_KEY]: "1" } } });
+      const out: SandboxInfo[] = [];
+      while (pager.hasNext) {
+        for (const s of await pager.nextItems()) {
+          out.push({ id: s.sandboxId, provider: this.name, createdAt: new Date(s.startedAt), metadata: stripTag(s.metadata) });
+        }
+      }
+      return out;
+    } catch (e) {
+      throw this.toError("list", e);
+    }
+  }
+
+  async getPortUrl(id: string, port: number): Promise<PortUrl> {
+    const sbx = await this.get(id);
+    return { port, url: `https://${sbx.getHost(port)}` };
   }
 
   async healthCheck(): Promise<boolean> {
