@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { ProviderError } from "../types.js";
 
 /** Quote a string for POSIX sh: 'it'"'"'s' style. */
@@ -45,4 +46,49 @@ export async function loadSdk<T>(pkg: string, provider: string): Promise<T> {
   } catch (e) {
     throw new ProviderError(`${provider}: SDK "${pkg}" is not installed. Run: npm install ${pkg}`, provider, true, e);
   }
+}
+
+export interface RunResult {
+  stdout: Buffer;
+  stderr: string;
+  code: number;
+  timedOut: boolean;
+}
+
+export interface RunOptions {
+  stdin?: string | Uint8Array;
+  timeoutMs?: number;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+}
+
+/**
+ * Run a CLI (docker, podman, kubectl, ...) and collect its output. Never rejects for a non-zero exit;
+ * rejects with a retryable ProviderError only if the binary cannot be started at all.
+ */
+export function runCli(cli: string, args: string[], provider: string, opts: RunOptions = {}): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cli, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    let err = "";
+    let timedOut = false;
+    const timer = opts.timeoutMs
+      ? setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, opts.timeoutMs)
+      : undefined;
+
+    child.stdout.on("data", (b: Buffer) => { out.push(b); opts.onStdout?.(b.toString()); });
+    child.stderr.on("data", (b: Buffer) => { err += b.toString(); opts.onStderr?.(b.toString()); });
+    child.stdin.on("error", () => { /* child exited before reading stdin; reported via exit code */ });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(new ProviderError(`cannot run ${cli}: ${e.message}`, provider, true, e));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(out), stderr: err, code: code ?? -1, timedOut });
+    });
+
+    if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
+    else child.stdin.end();
+  });
 }

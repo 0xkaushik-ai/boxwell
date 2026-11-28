@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import {
   ProviderError,
   type Capabilities,
@@ -11,6 +10,9 @@ import {
   type SandboxInfo,
   type SandboxProvider,
 } from "../types.js";
+import { runCli, type RunOptions, type RunResult } from "./util.js";
+
+export type { RunResult } from "./util.js";
 
 export interface DockerProviderOptions {
   /** Provider name used for routing. Default: "docker" ("gvisor" when runtime is "runsc"). */
@@ -39,20 +41,6 @@ export const DOCKER_PRESETS: Readonly<PresetMap> = {
   node: "node:24-alpine",
 };
 
-export interface RunResult {
-  stdout: Buffer;
-  stderr: string;
-  code: number;
-  timedOut: boolean;
-}
-
-interface RunOptions {
-  stdin?: string | Uint8Array;
-  timeoutMs?: number;
-  onStdout?: (chunk: string) => void;
-  onStderr?: (chunk: string) => void;
-}
-
 export interface InspectItem {
   Id: string;
   Created: string;
@@ -65,7 +53,7 @@ export interface InspectItem {
 const LABEL = "boxwell.sandbox=1";
 
 /** Runtimes we know the isolation level of. Anything else is reported as "container" unless overridden. */
-function isolationOf(runtime?: string): Isolation {
+export function isolationOf(runtime?: string): Isolation {
   if (!runtime) return "container";
   if (/^runsc|gvisor/i.test(runtime)) return "gvisor";
   if (/kata|firecracker|fc-/i.test(runtime)) return "microvm";
@@ -272,30 +260,7 @@ export class DockerProvider implements SandboxProvider {
   }
 
   protected run(args: string[], opts: RunOptions = {}): Promise<RunResult> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(this.cli, args, { stdio: ["pipe", "pipe", "pipe"] });
-      const out: Buffer[] = [];
-      let err = "";
-      let timedOut = false;
-      const timer = opts.timeoutMs
-        ? setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, opts.timeoutMs)
-        : undefined;
-
-      child.stdout.on("data", (b: Buffer) => { out.push(b); opts.onStdout?.(b.toString()); });
-      child.stderr.on("data", (b: Buffer) => { err += b.toString(); opts.onStderr?.(b.toString()); });
-      child.stdin.on("error", () => { /* child exited before reading stdin; reported via exit code */ });
-      child.on("error", (e) => {
-        clearTimeout(timer);
-        reject(new ProviderError(`cannot run ${this.cli}: ${e.message}`, this.name, true, e));
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        resolve({ stdout: Buffer.concat(out), stderr: err, code: code ?? -1, timedOut });
-      });
-
-      if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
-      else child.stdin.end();
-    });
+    return runCli(this.cli, args, this.name, opts);
   }
 }
 

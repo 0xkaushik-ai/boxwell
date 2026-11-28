@@ -9,7 +9,13 @@ import { E2BProvider } from "../src/providers/e2b.js";
 import { DaytonaProvider } from "../src/providers/daytona.js";
 import { MockProvider } from "../src/providers/mock.js";
 import { PRESETS, type SandboxProvider } from "../src/types.js";
+import { runConformance } from "./conformance.js";
 import { PRESET_CONTRACT } from "./preset-contract.js";
+
+// The same conformance suite as the local engines. Cloud calls are slower, so timeouts are generous.
+runConformance({ label: "live e2b", available: !!process.env.E2B_API_KEY, make: () => new E2BProvider(), timeoutMs: 120_000, lifetimeSec: 5, lifetimeGraceMs: 10_000 });
+// Daytona lifetimes are whole minutes (ttlMinutes), too slow for a test.
+runConformance({ label: "live daytona", available: !!process.env.DAYTONA_API_KEY, make: () => new DaytonaProvider(), timeoutMs: 120_000, lifetimeSec: false });
 
 const suites: [string, string, () => SandboxProvider][] = [
   ["e2b", "E2B_API_KEY", () => new E2BProvider()],
