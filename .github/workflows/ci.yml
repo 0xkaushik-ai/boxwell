@@ -32,3 +32,39 @@ jobs:
       - run: npm run build
       - name: Package contents
         run: npm pack --dry-run
+
+  # Kubernetes conformance on a throwaway minikube cluster. Calico is required:
+  # the default CNI ignores NetworkPolicy, so "no network by default" would not be enforced.
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Install minikube and kubectl
+        run: |
+          curl -fsSLo minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+          sudo install minikube /usr/local/bin/minikube && rm minikube
+          command -v kubectl || {
+            curl -fsSLo kubectl "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+            sudo install kubectl /usr/local/bin/kubectl && rm kubectl
+          }
+      - name: Start minikube with Calico
+        run: |
+          minikube start --driver=docker --cni=calico --cpus=2 --memory=4096 --wait=all
+          kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
+          kubectl get nodes -o wide
+      - name: Kubernetes conformance
+        run: npx vitest run tests/kubernetes.test.ts
+        env:
+          BOXWELL_REQUIRE_K8S: "1"
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n boxwell-test describe pods || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -50 || true

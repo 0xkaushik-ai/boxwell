@@ -8,6 +8,11 @@ const clusterAvailable = (() => {
   try { return execSync("kubectl get --raw /readyz", { timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim() === "ok"; } catch { return false; }
 })();
 
+// In CI the cluster is required: a missing cluster must fail the job, not silently skip it.
+if (process.env.BOXWELL_REQUIRE_K8S && !clusterAvailable) {
+  throw new Error("BOXWELL_REQUIRE_K8S is set but no Kubernetes cluster is reachable (kubectl get --raw /readyz)");
+}
+
 runConformance({
   label: "kubernetes",
   available: clusterAvailable,

@@ -436,11 +436,13 @@ no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cl
 
 **Known limitations / next**
 - `kubernetes-gvisor` / Kata RuntimeClasses not verified (no gVisor on this cluster).
-- No CI job yet — next: a GitHub Actions job with minikube + Calico running the Kubernetes conformance suite.
 - Exec timeout kills the kubectl client; the remote process keeps running until the sandbox is destroyed (same as Docker).
 - With the default (non-enforcing) CNI, NetworkPolicies are silently ignored — the "network off by default" check catches this.
 - **CI (2026-11-28):** pushed; CI green on Node 22/24. GitHub runners ran conformance **15/15 on Docker and on real Podman**
-  (Podman now verified on the full suite). Kubernetes conformance does not run in CI yet.
+  (Podman now verified on the full suite).
+- **Kubernetes CI job (2026-11-28):** `.github/workflows/ci.yml` job `kubernetes` installs minikube, starts it with `--cni=calico`,
+  waits for calico-node, runs `tests/kubernetes.test.ts` with `BOXWELL_REQUIRE_K8S=1` (a missing cluster **fails** the job instead of
+  skipping), and dumps pods/events on failure.
 
 ---
 
