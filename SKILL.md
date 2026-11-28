@@ -324,8 +324,15 @@ real Docker run at 100% success. Full suite **74 passed, 4 skipped**, stable, no
 
 **To publish (needs you)**
 1. ~~Create the GitHub repo and push~~ ✅ done.
-2. Add `NPM_TOKEN` (npm automation token) as a repo secret, or configure npm trusted publishing.
+2. Add `NPM_TOKEN` as a repo secret (needs the user's npm account — see "npm release setup" below).
 3. Create release `v0.1.0` → the publish workflow ships it to npm.
+
+**npm release setup (2026-11-28)**
+- `publish.yml` now runs on **Node 24 / npm 11** (required for npm trusted publishing later).
+- Local `npm publish --dry-run` ✅: `boxwell@0.1.0`, 30 files, 30 kB; `prepublishOnly` (typecheck + 74 tests + build) passes. Only npm auth missing.
+- Status: user is **not logged in to npm**; repo has **no secrets** yet. Waiting for the user to create an npm token and add it with
+  `gh secret set NPM_TOKEN` (token must never be pasted into chat). Then: confirm → create release `v0.1.0` → watch publish workflow.
+- After the first publish: enable trusted publishing for `0xkaushik-ai/boxwell` / `publish.yml` on npmjs.com, then delete the `NPM_TOKEN` secret.
 
 ---
 

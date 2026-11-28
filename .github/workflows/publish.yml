@@ -1,7 +1,9 @@
 name: Publish to npm
 
 # Runs when a GitHub release is published (e.g. tag v0.1.0).
-# Requires an NPM_TOKEN repository secret (or npm trusted publishing configured for this repo).
+# Auth: an NPM_TOKEN repository secret for the first release; afterwards npm trusted publishing
+# (OIDC, no token) can be enabled on npmjs.com for this workflow and the secret deleted.
+# Node 24 ships npm 11, which trusted publishing requires.
 on:
   release:
     types: [published]
@@ -17,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
           cache: npm
       - run: npm ci
