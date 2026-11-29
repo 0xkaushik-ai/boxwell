@@ -1,14 +1,39 @@
 # Boxwell — Progress Log
 
-> **Boxwell = "OpenRouter for sandboxes."** One API in front of many code-execution
-> sandbox providers (E2B, Daytona, Modal, ...), with routing, fallback, and unified logging.
+> **Boxwell = secure sandboxes for AI agents** — on your laptop, your own Kubernetes cluster, or the cloud.
+> One API (TypeScript SDK + MCP server), locked down by default, every adapter verified against its real backend.
+> (Started as "OpenRouter for sandboxes"; repositioned 2026-11-28 after the market check — see Strategy update.)
 > This file is updated after every completed phase.
+
+## Current status (2026-11-29)
+| Area | State |
+|---|---|
+| Repo | https://github.com/0xkaushik-ai/boxwell — public, MIT, `main` pushed, **CI green** (Node 22, Node 24, Kubernetes) |
+| Verified on real engines in CI | **Docker, Podman, Kubernetes** (minikube + Calico) — shared 15-check conformance suite |
+| Experimental (built, not verified) | gVisor (Docker / Podman / Kubernetes RuntimeClass), **E2B, Daytona** (need API keys) |
+| Tests | 197 total: **127 pass** locally, 70 skip (live cloud, gVisor, local Podman); no leftovers |
+| SDK features | Router (4 strategies, fallback, cooldown, isolation routing), presets, exec/files/streaming, background processes, ports |
+| MCP server | `boxwell-mcp`, 13 tools, session cleanup — tested over stdio |
+| Distribution | Install from GitHub; **npm not published** (npm account needs 2FA) |
+| Users | **None yet** — README + announcement text ready to share (2026-11-28) |
+| Hosted product | Not started on purpose: no gateway, accounts, metering, abuse protection or billing |
+
+**Next, in order**
+1. Share the README / announcement; talk to 5–10 people who run agents on their own infrastructure (validate the target user).
+2. Live gate: add `E2B_API_KEY` / `DAYTONA_API_KEY` to `.env`, run `npm test` (conformance runs automatically) — needs the user.
+3. Publish to npm once 2FA is enabled — needs the user.
+4. MicroVM isolation on own infrastructure: Kata Containers / Firecracker via Kubernetes RuntimeClass; verify gVisor.
+5. Security policy layer: egress allowlists, audit log of every command, approval hooks.
 
 ## Guiding decisions
 - **TypeScript SDK first**; hosted gateway / billing / dashboard come later.
 - **Docker-first development** (free, offline, testable). Cloud adapters with API keys are added once core functionality is done.
 - **Cloud-first interface from day one**: everything async and ID-based, capability flags, no Docker-specific concepts in the core. Adding E2B/Daytona must not require changing the core.
 - Docker is a **dev / test / self-host** adapter, **not** a hardened sandbox for hostile code (shared kernel).
+- **(2026-11-28) Security-first, self-hosted** is the wedge: don't race multi-provider SDKs (ComputeSDK etc.) on provider count.
+- **Few adapters, all verified:** a provider counts as supported only when it passes `tests/conformance.ts` against the real backend;
+  everything else is labelled 🧪 experimental in the README.
+- **Honest claims:** README/announcement only state what tests have shown; examples in the README are executed before publishing.
 
 ## Roadmap & status
 
@@ -25,12 +50,16 @@
 | 9 | MCP server | ✅ Done (2026-11-28) — verified over stdio with real Docker |
 | 10 | Benchmark harness | ✅ Done (2026-11-28) — Docker baseline measured; cloud numbers wait for keys |
 | 11 | Packaging (README, CI, npm) | ✅ On GitHub (public, CI green) — npm publish ⏸️ paused: npm account needs 2FA (2026-11-28) |
-| 12a | Local strong isolation: gVisor + Podman providers, `isolation` routing | ✅ Code + unit tests (2026-11-28) — real-engine runs wait for runsc/podman install (no sudo here) |
+| 12a | Local strong isolation: gVisor + Podman providers, `isolation` routing | ✅ Podman **verified in CI** (2026-11-28); gVisor code + unit tests only (runsc not installed) |
 | 13 | Presets: portable environments (`base` / `python` / `node`) | ✅ Done (2026-11-28) — contract verified on Docker; E2B/Daytona mappings unverified live |
 | 14 | Shared conformance suite for every provider | ✅ Done (2026-11-28) |
-| 15 | Kubernetes provider (self-hosted, hardened, NetworkPolicy) | ✅ Done (2026-11-28) — verified on minikube + Calico |
-| 12 | 3rd provider (cloud: Modal or Vercel Sandbox) | ⬜ needs keys |
-| Later | **Stage 3 — Product:** hosted gateway | ⬜ |
+| 15 | Kubernetes provider (self-hosted, hardened, NetworkPolicy) | ✅ Done (2026-11-28) — verified locally + **CI job** (minikube + Calico) |
+| 16 | README repositioning + shareable announcement | ✅ Done (2026-11-28) — pushed, CI green |
+| 17 | User validation: share + talk to self-hosting agent builders | ⬜ Next |
+| 18 | MicroVM on own infra (Kata / Firecracker via RuntimeClass), verify gVisor | ⬜ |
+| 19 | Security policy: egress allowlist, audit log, approval hooks | ⬜ |
+| 12 | 3rd cloud provider (Modal or Vercel Sandbox) | ⬜ Deprioritised (2026-11-28) — needs keys; security/self-hosted work comes first |
+| Later | **Stage 3 — Product:** hosted gateway | ⬜ Only if users ask — gateway, accounts, metering, abuse protection, billing all missing |
 
 ---
 
@@ -68,7 +97,7 @@
 |---|---|---|
 | Open source vs closed | Open source (MIT or Apache-2.0) | ✅ **MIT** (2026-11-28) |
 | Name availability (`boxwell` on npm / GitHub) | Check before publishing | ✅ npm: `boxwell` not taken (404 on 2026-11-28); final say at first publish |
-| First target user | Individual agent developers (simplest to reach) | ❓ |
+| First target user | Teams running AI agents on their own infrastructure, security-sensitive (hypothesis 2026-11-28) | ❓ Not validated — Step 17 |
 | GitHub repo location | Needed for CI + publishing | ✅ Personal account: `github.com/0xkaushik-ai/boxwell` (public, created 2026-11-28) |
 | MCP packaging | One package vs split | ✅ **One package** (`boxwell` ships both binaries) |
 
@@ -451,11 +480,21 @@ no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cl
 
 ---
 
+## Step 16 — README repositioning + announcement ✅ (2026-11-28)
+- README rewritten for sharing: headline "Secure sandboxes for AI agents", CI + license badges, 60-second MCP quick start
+  (`claude mcp add boxwell -- npx -y -p github:0xkaushik-ai/boxwell boxwell-mcp`), "What makes it different", provider table split into
+  ✅ verified in CI vs 🧪 experimental, new roadmap. Over-broad security claims tightened (PID limits are Docker/Podman only; the lifetime
+  needs `timeoutSec`, which the MCP server sets to 1 h by default).
+- The headline example was **executed** with the cluster up (`45 0 kubernetes`) and down (`45 0 docker`). That run exposed the
+  unreachable-cluster bug fixed in Step 15 (`isRetryableKubectlError`).
+- Announcement text (short DM + longer post) written and handed to the user; it notes that install is from GitHub until npm publish.
+- Commits: `4db26df` (fallback fix), `91841da` (README). CI green on all three jobs.
+
 ## How to run
 ```bash
 npm install
 npm run typecheck
-npm test        # 194 tests: 124 run locally; live cloud (E2B/Daytona) and gVisor/Podman suites skip until keys / engines exist
+npm test        # 197 tests: 127 run locally; live cloud (E2B/Daytona) and gVisor/Podman suites skip until keys / engines exist
                 # Kubernetes suite runs against the current kubectl context: minikube start --driver=docker --cni=calico
                 # works offline once the images (alpine:3, python:3.12-alpine, node:24-alpine) are cached
 cp .env.example .env   # then add E2B_API_KEY / DAYTONA_API_KEY to run live tests
