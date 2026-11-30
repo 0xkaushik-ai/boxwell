@@ -5,7 +5,7 @@ import { E2BProvider } from "./e2b.js";
 import { KubernetesProvider } from "./kubernetes.js";
 
 /** Names accepted by BOXWELL_PROVIDERS and `boxwell-bench --providers`. */
-export const PROVIDER_NAMES = ["docker", "gvisor", "podman", "podman-gvisor", "kubernetes", "kubernetes-gvisor", "e2b", "daytona"] as const;
+export const PROVIDER_NAMES = ["docker", "gvisor", "podman", "podman-gvisor", "kubernetes", "kubernetes-gvisor", "kubernetes-kata", "e2b", "daytona"] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
 export interface ProviderFactoryOptions {
@@ -23,6 +23,8 @@ export function providerFromName(name: string, opts: ProviderFactoryOptions = {}
     case "podman-gvisor": return new PodmanProvider({ ...local, runtime: "runsc" });
     case "kubernetes": return new KubernetesProvider(local);
     case "kubernetes-gvisor": return new KubernetesProvider({ ...local, runtimeClassName: "gvisor" });
+    // Kata Containers (kata-deploy's default runtime): every sandbox is a lightweight VM with its own kernel.
+    case "kubernetes-kata": return new KubernetesProvider({ ...local, name: "kubernetes-kata", runtimeClassName: "kata-clh-runtime-rs" });
     case "e2b": return new E2BProvider();
     case "daytona": return new DaytonaProvider();
     default: throw new Error(`unknown provider "${name}" (known: ${PROVIDER_NAMES.join(", ")})`);

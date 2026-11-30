@@ -20,6 +20,7 @@ describe.skipIf(!dockerAvailable)("agent features on Docker", () => {
   beforeAll(() => {
     ensureImage("alpine:3");
     ensureImage("python:3.12-alpine");
+    ensureImage("node:24-alpine");
   }, 300_000);
   afterAll(() => bw.destroyAll());
 
@@ -96,9 +97,16 @@ describe.skipIf(!dockerAvailable)("agent features on Docker", () => {
     await expect(box.waitForPort(4321, { timeoutSec: 1 })).rejects.toThrow(/nothing listening/);
   });
 
-  it("refuses to expose ports without network (secure default stays on)", async () => {
-    await expect(bw.create({ ports: [8000] })).rejects.toThrow(/requires internet: true/);
-  });
+  it("serves ports without giving the sandbox network (forwarded by its proxy)", async () => {
+    const box = await bw.create({ preset: "python", ports: [8000] });
+    const out = await box.exec(`python3 -c "import socket; socket.create_connection(('1.1.1.1', 80), timeout=3)"`);
+    expect(out.exitCode, "the sandbox itself must still have no network").not.toBe(0);
+    await box.writeFile("/srv/index.html", "served-offline");
+    await box.startProcess("python3 -m http.server 8000", { cwd: "/srv" });
+    await box.waitForPort(8000);
+    const { url } = await box.getPortUrl(8000);
+    expect(await (await fetch(url)).text()).toContain("served-offline");
+  }, 60_000);
 
   it("lists sandboxes and reconnects from a different router instance", async () => {
     const box = await bw.create({ metadata: { owner: "agent-42" } });

@@ -1,6 +1,12 @@
+import { randomBytes } from "node:crypto";
+import {
+  DEFAULT_EGRESS_PROXY_IMAGE, EGRESS_PROXY_PORT, EGRESS_PROXY_SCRIPT,
+  normalizeEgressAllow, parseEgressLog, proxyConfigEnv, proxyEnv,
+} from "../egress.js";
 import {
   ProviderError,
   type Capabilities,
+  type EgressLogEntry,
   type CreateOptions,
   type ExecOptions,
   type ExecResult,
@@ -32,6 +38,8 @@ export interface DockerProviderOptions {
   pidsLimit?: number;
   /** Override or add preset → image mappings (merged over DOCKER_PRESETS). */
   presets?: PresetMap;
+  /** Image for the egress proxy (see CreateOptions.egress). Default: "node:24-alpine". */
+  egressProxyImage?: string;
 }
 
 /** Small official images that satisfy each preset's contract. */
@@ -51,6 +59,17 @@ export interface InspectItem {
 }
 
 const LABEL = "boxwell.sandbox=1";
+/** On a sandbox: name of its egress proxy container and of its private network. */
+const LABEL_PROXY = "boxwell.egress-proxy";
+const LABEL_NET = "boxwell.network";
+/** On Boxwell's private networks, so stale ones can be pruned. */
+const NET_LABEL = "boxwell.net=1";
+/**
+ * Shared, normal (non-internal) network for egress proxies. A user-defined network rather than the
+ * default bridge: the engine's DNS refuses external names to a container whose only user-defined
+ * network is internal, which would break the proxy's own lookups.
+ */
+const EGRESS_NET = "boxwell-egress";
 
 /** Runtimes we know the isolation level of. Anything else is reported as "container" unless overridden. */
 export function isolationOf(runtime?: string): Isolation {
@@ -75,6 +94,7 @@ export class DockerProvider implements SandboxProvider {
   protected readonly runtime?: string;
   protected readonly defaultImage: string;
   protected readonly pidsLimit: number;
+  protected readonly egressProxyImage: string;
   /** Human name of the engine, for error messages. */
   protected readonly engine: string = "docker";
 
@@ -84,15 +104,73 @@ export class DockerProvider implements SandboxProvider {
     this.name = opts.name ?? (isolationOf(opts.runtime) === "gvisor" ? "gvisor" : "docker");
     this.defaultImage = opts.defaultImage ?? "alpine:3";
     this.pidsLimit = opts.pidsLimit ?? 256;
+    this.egressProxyImage = opts.egressProxyImage ?? DEFAULT_EGRESS_PROXY_IMAGE;
     this.presets = { ...DOCKER_PRESETS, ...opts.presets };
-    this.capabilities = { persist: false, gpu: false, internet: true, ports: true, isolation: opts.isolation ?? isolationOf(opts.runtime) };
+    this.capabilities = { persist: false, gpu: false, internet: true, ports: true, egressAllowlist: true, isolation: opts.isolation ?? isolationOf(opts.runtime) };
   }
 
   async create(opts: CreateOptions = {}): Promise<SandboxInfo> {
-    if (opts.ports?.length && !opts.internet) {
-      // Docker cannot publish ports from a container on network "none".
-      throw new ProviderError(`${this.name}: exposing ports requires internet: true (network 'none' blocks port publishing)`, this.name, false);
+    if (opts.egress && opts.internet) throw new ProviderError(`${this.name}: pass either internet or egress, not both`, this.name, false);
+    // A sandbox without unrestricted internet that needs an allowlist or published ports gets a private
+    // network whose only other member is a proxy: it filters egress and forwards the ports.
+    if (opts.egress || (opts.ports?.length && !opts.internet)) return this.createBehindProxy(opts);
+    return this.createContainer(opts, { network: opts.internet ? "bridge" : "none", publish: opts.ports ?? [] });
+  }
+
+  /** Private `--internal` network (no route out, no external DNS) + egress proxy container + sandbox. */
+  private async createBehindProxy(opts: CreateOptions): Promise<SandboxInfo> {
+    void this.run(["network", "prune", "-f", "--filter", `label=${NET_LABEL}`, "--filter", "until=10m"]).catch(() => {});
+    const tag = randomBytes(5).toString("hex");
+    const net = `boxwell-${tag}`;
+    const proxy = `boxwell-egress-${tag}`;
+    const allow = normalizeEgressAllow(opts.egress?.allow ?? []);
+    const ports = opts.ports ?? [];
+
+    const out = await this.run(["network", "create", "--label", "boxwell.egress-net=1", EGRESS_NET]);
+    if (out.code !== 0 && !/already exists|network with name .* exists/i.test(out.stderr)) throw this.toError("create failed: egress network", out.stderr);
+    const made = await this.run(["network", "create", "--internal", "--label", NET_LABEL, net]);
+    if (made.code !== 0) throw this.toError("create failed: network", made.stderr);
+    try {
+      const args = [
+        "run", "-d", "--rm", "--init", "--name", proxy, "--label", "boxwell.proxy=1",
+        "--pids-limit", "64", "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+        "--read-only", "--user", "1000:1000", "--network", EGRESS_NET,
+      ];
+      const env = proxyConfigEnv({ allow, forward: ports.map((p) => ({ listen: p, host: "sandbox", port: p })), lifetimeSec: opts.timeoutSec });
+      for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
+      for (const p of ports) args.push("-p", `127.0.0.1::${p}`);
+      args.push(this.resolveImage(this.egressProxyImage), "node", "-e", EGRESS_PROXY_SCRIPT);
+      const started = await this.run(args);
+      if (started.code !== 0) throw this.toError("create failed: egress proxy", started.stderr);
+      const joined = await this.run(["network", "connect", "--alias", "egress", net, proxy]);
+      if (joined.code !== 0) throw this.toError("create failed: egress proxy network", joined.stderr);
+      await this.waitProxyReady(proxy);
+
+      return await this.createContainer(
+        { ...opts, env: { ...proxyEnv(`http://egress:${EGRESS_PROXY_PORT}`), ...opts.env } },
+        { network: net, alias: "sandbox", publish: [], labels: { [LABEL_PROXY]: proxy, [LABEL_NET]: net } },
+      );
+    } catch (e) {
+      await this.run(["rm", "-f", proxy]).catch(() => {});
+      await this.run(["network", "rm", net]).catch(() => {});
+      throw e;
     }
+  }
+
+  private async waitProxyReady(proxy: string): Promise<void> {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const res = await this.run(["logs", proxy]);
+      if (res.stdout.toString().includes('"event":"ready"')) return;
+      if (Date.now() > deadline) throw new ProviderError(`create failed: egress proxy did not start: ${res.stderr.trim()}`, this.name, false);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+
+  private async createContainer(
+    opts: CreateOptions,
+    net: { network: string; alias?: string; publish: number[]; labels?: Record<string, string> },
+  ): Promise<SandboxInfo> {
     const args = [
       "run", "-d", "--rm",
       "--init", // reaps orphaned background processes (otherwise they linger as zombies)
@@ -100,15 +178,17 @@ export class DockerProvider implements SandboxProvider {
       "--pids-limit", String(this.pidsLimit),
       "--security-opt", "no-new-privileges",
       "--cap-drop", "ALL",
-      "--network", opts.internet ? "bridge" : "none",
+      "--network", net.network,
+      ...(net.alias ? ["--network-alias", net.alias] : []),
       ...this.runtimeRunArgs(),
     ];
+    for (const [k, v] of Object.entries(net.labels ?? {})) args.push("--label", `${k}=${v}`);
     if (opts.resources?.cpu) args.push("--cpus", String(opts.resources.cpu));
     if (opts.resources?.memoryMb) args.push("--memory", `${opts.resources.memoryMb}m`);
     for (const [k, v] of Object.entries(opts.env ?? {})) args.push("-e", `${k}=${v}`);
     for (const [k, v] of Object.entries(opts.metadata ?? {})) args.push("--label", `boxwell.meta.${k}=${v}`);
     // Publish on localhost only, to a random free host port.
-    for (const port of opts.ports ?? []) args.push("-p", `127.0.0.1::${port}`);
+    for (const port of net.publish) args.push("-p", `127.0.0.1::${port}`);
 
     // The container's main process controls its lifetime: with --rm it is
     // removed automatically when the timeout elapses, even if we crash.
@@ -160,11 +240,30 @@ export class DockerProvider implements SandboxProvider {
   }
 
   async destroy(id: string): Promise<void> {
+    const { proxy, net } = await this.proxyOf(id);
     const res = await this.run(["rm", "-f", id]);
     // Already gone (e.g. timeout elapsed) counts as success: destroy is idempotent.
     if (res.code !== 0 && !this.isNoSuchContainer(res.stderr)) {
       throw this.toError("destroy failed", res.stderr);
     }
+    if (proxy) await this.run(["rm", "-f", proxy]).catch(() => {});
+    if (net) await this.run(["network", "rm", net]).catch(() => {});
+  }
+
+  async egressLog(id: string): Promise<EgressLogEntry[]> {
+    const { proxy } = await this.proxyOf(id);
+    if (!proxy) return [];
+    const res = await this.run(["logs", proxy]);
+    if (res.code !== 0) throw this.toError("egressLog failed", res.stderr);
+    return parseEgressLog(res.stdout.toString());
+  }
+
+  /** The egress proxy and private network of a sandbox, if it has them. */
+  private async proxyOf(id: string): Promise<{ proxy?: string; net?: string }> {
+    const res = await this.run(["inspect", "--format", `{{index .Config.Labels "${LABEL_PROXY}"}}|{{index .Config.Labels "${LABEL_NET}"}}`, id]);
+    if (res.code !== 0) return {};
+    const [proxy, net] = res.stdout.toString().trim().split("|").map((x) => (x && x !== "<no value>" ? x : undefined));
+    return { proxy, net };
   }
 
   async list(): Promise<SandboxInfo[]> {
@@ -188,11 +287,13 @@ export class DockerProvider implements SandboxProvider {
   }
 
   async getPortUrl(id: string, port: number): Promise<PortUrl> {
-    const res = await this.run(["port", id, `${port}/tcp`]);
+    // Behind a proxy, the proxy publishes the port and forwards it to the sandbox.
+    const { proxy } = await this.proxyOf(id);
+    const res = await this.run(["port", proxy ?? id, `${port}/tcp`]);
     this.throwIfEngineError(res);
     const hostPort = res.stdout.toString().split("\n").find((l) => l.startsWith("127.0.0.1:"));
     if (res.code !== 0 || !hostPort) {
-      throw new ProviderError(`${this.name}: port ${port} was not exposed; pass ports: [${port}] (and internet: true) to create()`, this.name, false);
+      throw new ProviderError(`${this.name}: port ${port} was not exposed; pass ports: [${port}] to create()`, this.name, false);
     }
     return { port, url: `http://${hostPort.trim()}` };
   }

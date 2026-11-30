@@ -1,9 +1,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import type { Socket } from "node:net";
+import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
+import {
+  DEFAULT_EGRESS_PROXY_IMAGE, EGRESS_PROXY_PORT, EGRESS_PROXY_SCRIPT,
+  normalizeEgressAllow, parseEgressLog, proxyConfigEnv, proxyEnv,
+} from "../egress.js";
 import {
   ProviderError,
   type Capabilities,
+  type EgressLogEntry,
   type CreateOptions,
   type ExecOptions,
   type ExecResult,
@@ -44,10 +49,25 @@ export interface KubernetesProviderOptions {
   createTimeoutSec?: number;
   /** Override or add preset → image mappings (merged over DOCKER_PRESETS). */
   presets?: PresetMap;
+  /** Image for the egress proxy pod (see CreateOptions.egress). Default: "node:24-alpine". */
+  egressProxyImage?: string;
+  /**
+   * How getPortUrl reaches a port: "kubectl" = `kubectl port-forward`; "exec" = each connection is tunnelled through
+   * `kubectl exec` (nc or python3 in the image). Default: "exec" for microVM runtimes — port-forward dials the pod's
+   * network namespace on the node, which a VM-based pod (Kata) doesn't listen in — otherwise "kubectl".
+   */
+  portForward?: "kubectl" | "exec";
 }
 
 const LABEL_SANDBOX = "boxwell.io/sandbox";
 const LABEL_INTERNET = "boxwell.io/internet";
+/** Pod name of a sandbox, so per-sandbox NetworkPolicies can select it. */
+const LABEL_NAME = "boxwell.io/name";
+/** On a sandbox's egress proxy pod and its NetworkPolicies: the sandbox they belong to. */
+const LABEL_OWNER = "boxwell.io/owner";
+const LABEL_PROXY_FOR = "boxwell.io/egress-proxy-for";
+/** Private, loopback, link-local (cloud metadata) and CGNAT ranges: never reachable from a sandbox. */
+const NON_PUBLIC = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"];
 const ANNOTATION_META = "boxwell.io/metadata";
 const CONTAINER = "box";
 /** kubectl's note when the remote command exits non-zero (the exit code itself is propagated). */
@@ -76,8 +96,11 @@ export class KubernetesProvider implements SandboxProvider {
   private readonly defaultImage: string;
   private readonly networkPolicies: boolean;
   private readonly createTimeoutMs: number;
+  private readonly egressProxyImage: string;
   private ready?: Promise<void>;
   private readonly portForwards = new Map<string, { child: ChildProcess; url: string }>();
+  private readonly execForwards = new Map<string, { server: Server; url: string }>();
+  private readonly portForwardMode: "kubectl" | "exec";
 
   constructor(opts: KubernetesProviderOptions = {}) {
     this.cli = opts.kubectlPath ?? "kubectl";
@@ -88,16 +111,22 @@ export class KubernetesProvider implements SandboxProvider {
     this.defaultImage = opts.defaultImage ?? "alpine:3";
     this.networkPolicies = opts.networkPolicies ?? true;
     this.createTimeoutMs = (opts.createTimeoutSec ?? 180) * 1000;
+    this.egressProxyImage = opts.egressProxyImage ?? DEFAULT_EGRESS_PROXY_IMAGE;
+    this.portForwardMode = opts.portForward ?? ((opts.isolation ?? isolationOf(opts.runtimeClassName)) === "microvm" ? "exec" : "kubectl");
     this.presets = { ...DOCKER_PRESETS, ...opts.presets };
     this.capabilities = {
       persist: false, gpu: false, internet: true, ports: true,
+      // Allowlists are enforced with NetworkPolicies, so only when Boxwell manages them.
+      egressAllowlist: this.networkPolicies,
       isolation: opts.isolation ?? isolationOf(opts.runtimeClassName),
     };
   }
 
   async create(opts: CreateOptions = {}): Promise<SandboxInfo> {
+    if (opts.egress && opts.internet) throw new ProviderError(`${this.name}: pass either internet or egress, not both`, this.name, false);
     await this.ensureNamespace();
     const name = `bw-${randomBytes(5).toString("hex")}`;
+    if (opts.egress) return this.createBehindProxy(name, opts);
     const res = await this.kubectl(["create", "-f", "-"], { stdin: JSON.stringify(this.podManifest(name, opts)) });
     if (res.code !== 0) throw this.toError("create failed", res.stderr);
     try {
@@ -146,9 +175,23 @@ export class KubernetesProvider implements SandboxProvider {
     for (const [key, f] of this.portForwards) {
       if (key.startsWith(`${id}:`)) { stopForward(f.child); this.portForwards.delete(key); }
     }
+    for (const [key, f] of this.execForwards) {
+      if (key.startsWith(`${id}:`)) { f.server.close(); this.execForwards.delete(key); }
+    }
     // --ignore-not-found: destroy is idempotent. Waits until the pod is gone, so later calls fail cleanly.
     const res = await this.kubectl(["delete", "pod", id, "--ignore-not-found", "--grace-period=1"]);
     if (res.code !== 0) throw this.toError("destroy failed", res.stderr);
+    // Egress proxy + per-sandbox policies (also garbage-collected through ownerReferences).
+    await this.kubectl(["delete", "pod,networkpolicy", "-l", `${LABEL_OWNER}=${id}`, "--ignore-not-found", "--wait=false"]).catch(() => {});
+  }
+
+  async egressLog(id: string): Promise<EgressLogEntry[]> {
+    const res = await this.kubectl(["logs", `${id}-egress`]);
+    if (res.code !== 0) {
+      if (/NotFound|not found/i.test(res.stderr)) return [];
+      throw this.toError("egressLog failed", res.stderr);
+    }
+    return parseEgressLog(res.stdout.toString());
   }
 
   async list(): Promise<SandboxInfo[]> {
@@ -172,6 +215,7 @@ export class KubernetesProvider implements SandboxProvider {
    * sandbox any network access. The forward lives until destroy() or the end of this process.
    */
   async getPortUrl(id: string, port: number): Promise<PortUrl> {
+    if (this.portForwardMode === "exec") return this.execPortUrl(id, port);
     const key = `${id}:${port}`;
     const known = this.portForwards.get(key);
     if (known && known.child.exitCode === null) return { port, url: known.url };
@@ -199,6 +243,35 @@ export class KubernetesProvider implements SandboxProvider {
     return { port, url };
   }
 
+  /**
+   * Local TCP listener on 127.0.0.1; every connection becomes one `kubectl exec -i` running a relay to the port
+   * inside the sandbox. Works with any runtime (the exec stream goes through the container runtime/agent).
+   */
+  private async execPortUrl(id: string, port: number): Promise<PortUrl> {
+    const key = `${id}:${port}`;
+    const known = this.execForwards.get(key);
+    if (known?.server.listening) return { port, url: known.url };
+    const server = createServer((sock) => {
+      const child = spawn(this.cli, [...this.globalArgs(), "exec", "-i", id, "-c", CONTAINER, "--", "sh", "-c", RELAY, "sh", String(port)], {
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      trackForward(child);
+      sock.pipe(child.stdin!);
+      child.stdout!.pipe(sock);
+      const close = () => { sock.destroy(); child.kill(); };
+      sock.on("error", close);
+      sock.on("close", () => child.kill());
+      child.stdin!.on("error", close);
+      child.on("exit", () => sock.end());
+      child.on("error", close);
+    });
+    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+    server.unref();
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    this.execForwards.set(key, { server, url });
+    return { port, url };
+  }
+
   async healthCheck(): Promise<boolean> {
     try {
       const res = await this.kubectl(["get", "--raw", "/readyz"], { timeoutMs: 10_000 });
@@ -223,7 +296,7 @@ export class KubernetesProvider implements SandboxProvider {
       kind: "Pod",
       metadata: {
         name,
-        labels: { [LABEL_SANDBOX]: "1", [LABEL_INTERNET]: opts.internet ? "true" : "false" },
+        labels: { [LABEL_SANDBOX]: "1", [LABEL_NAME]: name, [LABEL_INTERNET]: opts.internet ? "true" : "false" },
         annotations: { [ANNOTATION_META]: JSON.stringify(opts.metadata ?? {}) },
       },
       spec: {
@@ -269,16 +342,117 @@ export class KubernetesProvider implements SandboxProvider {
             policyTypes: ["Egress"],
             egress: [
               // Public internet only: no cluster/private ranges, no cloud metadata endpoint.
-              { to: [{ ipBlock: { cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"] } }] },
-              {
-                to: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } }, podSelector: { matchLabels: { "k8s-app": "kube-dns" } } }],
-                ports: [{ protocol: "UDP", port: 53 }, { protocol: "TCP", port: 53 }],
-              },
+              ...PUBLIC_EGRESS,
             ],
           },
         },
       ],
     };
+  }
+
+  /**
+   * Egress proxy pod for one sandbox: dependency-free Node script, non-root, read-only, no capabilities.
+   * It is the only thing the sandbox can reach, and it only forwards to allowlisted public hosts.
+   */
+  egressProxyManifest(sandbox: string, allow: string[], lifetimeSec?: number): Record<string, unknown> {
+    const env = proxyConfigEnv({ allow, lifetimeSec });
+    return {
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: { name: `${sandbox}-egress`, labels: { [LABEL_OWNER]: sandbox, [LABEL_PROXY_FOR]: sandbox } },
+      spec: {
+        restartPolicy: "Never",
+        automountServiceAccountToken: false,
+        enableServiceLinks: false,
+        terminationGracePeriodSeconds: 1,
+        ...(lifetimeSec ? { activeDeadlineSeconds: lifetimeSec } : {}),
+        securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: "RuntimeDefault" } },
+        containers: [{
+          name: "egress",
+          image: this.egressProxyImage,
+          imagePullPolicy: "IfNotPresent",
+          command: ["node", "-e", EGRESS_PROXY_SCRIPT],
+          env: Object.entries(env).map(([n, value]) => ({ name: n, value })),
+          ports: [{ containerPort: EGRESS_PROXY_PORT }],
+          resources: { limits: { memory: "128Mi", cpu: "500m" }, requests: { memory: "32Mi", cpu: "10m" } },
+          securityContext: { allowPrivilegeEscalation: false, privileged: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+        }],
+      },
+    };
+  }
+
+  /** Per-sandbox policies: the sandbox may reach only its proxy; the proxy accepts only its sandbox and reaches only the public internet. */
+  egressPolicyManifest(sandbox: string): Record<string, unknown> {
+    const proxyPort = [{ protocol: "TCP", port: EGRESS_PROXY_PORT }];
+    return {
+      apiVersion: "v1",
+      kind: "List",
+      items: [
+        {
+          apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy",
+          metadata: { name: `${sandbox}-egress`, labels: { [LABEL_OWNER]: sandbox } },
+          spec: {
+            podSelector: { matchLabels: { [LABEL_NAME]: sandbox } },
+            policyTypes: ["Egress"],
+            egress: [{ to: [{ podSelector: { matchLabels: { [LABEL_PROXY_FOR]: sandbox } } }], ports: proxyPort }],
+          },
+        },
+        {
+          apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy",
+          metadata: { name: `${sandbox}-egress-proxy`, labels: { [LABEL_OWNER]: sandbox } },
+          spec: {
+            podSelector: { matchLabels: { [LABEL_PROXY_FOR]: sandbox } },
+            policyTypes: ["Ingress", "Egress"],
+            ingress: [{ from: [{ podSelector: { matchLabels: { [LABEL_NAME]: sandbox } } }], ports: proxyPort }],
+            egress: PUBLIC_EGRESS,
+          },
+        },
+      ],
+    };
+  }
+
+  /** Policies + proxy pod first, then the sandbox pointed at the proxy's pod IP (no DNS needed inside). */
+  private async createBehindProxy(name: string, opts: CreateOptions): Promise<SandboxInfo> {
+    if (!this.networkPolicies) throw new ProviderError(`${this.name}: egress allowlists need networkPolicies: true`, this.name, false);
+    const allow = normalizeEgressAllow(opts.egress!.allow);
+    const proxy = `${name}-egress`;
+    try {
+      const np = await this.kubectl(["create", "-f", "-"], { stdin: JSON.stringify(this.egressPolicyManifest(name)) });
+      if (np.code !== 0) throw this.toError("create failed: egress policies", np.stderr);
+      const px = await this.kubectl(["create", "-f", "-"], { stdin: JSON.stringify(this.egressProxyManifest(name, allow, opts.timeoutSec)) });
+      if (px.code !== 0) throw this.toError("create failed: egress proxy", px.stderr);
+      await this.waitRunning(proxy);
+      const ip = (await this.kubectl(["get", "pod", proxy, "-o", "jsonpath={.status.podIP}"])).stdout.toString().trim();
+      if (!ip) throw new ProviderError("create failed: egress proxy has no IP", this.name, true);
+      await this.waitProxyReady(proxy);
+
+      const manifest = this.podManifest(name, { ...opts, env: { ...proxyEnv(`http://${ip}:${EGRESS_PROXY_PORT}`), ...opts.env } });
+      const res = await this.kubectl(["create", "-f", "-", "-o", "json"], { stdin: JSON.stringify(manifest) });
+      if (res.code !== 0) throw this.toError("create failed", res.stderr);
+      const uid = (JSON.parse(res.stdout.toString()) as { metadata: { uid: string } }).metadata.uid;
+      // Owned by the sandbox pod: deleting it (by anyone) garbage-collects the proxy and the policies.
+      const owner = JSON.stringify({ metadata: { ownerReferences: [{ apiVersion: "v1", kind: "Pod", name, uid }] } });
+      for (const obj of [`pod/${proxy}`, `networkpolicy/${name}-egress`, `networkpolicy/${name}-egress-proxy`]) {
+        const pr = await this.kubectl(["patch", obj, "--type", "merge", "-p", owner]);
+        if (pr.code !== 0) throw this.toError("create failed: ownerReferences", pr.stderr);
+      }
+      await this.waitRunning(name);
+      return { id: name, provider: this.name, createdAt: new Date(), metadata: opts.metadata };
+    } catch (e) {
+      await this.kubectl(["delete", "pod", name, "--ignore-not-found", "--wait=false"]).catch(() => {});
+      await this.kubectl(["delete", "pod,networkpolicy", "-l", `${LABEL_OWNER}=${name}`, "--ignore-not-found", "--wait=false"]).catch(() => {});
+      throw e;
+    }
+  }
+
+  private async waitProxyReady(proxy: string): Promise<void> {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const res = await this.kubectl(["logs", proxy]);
+      if (res.stdout.toString().includes('"event":"ready"')) return;
+      if (Date.now() > deadline) throw new ProviderError(`create failed: egress proxy did not start: ${res.stderr.trim()}`, this.name, false);
+      await sleep(200);
+    }
   }
 
   private ensureNamespace(): Promise<void> {
@@ -341,6 +515,35 @@ export class KubernetesProvider implements SandboxProvider {
     return new ProviderError(`${context}: ${msg}`, this.name, isRetryableKubectlError(msg));
   }
 }
+
+/** Byte relay from stdin/stdout to 127.0.0.1:$1 inside the sandbox: busybox/netcat, else python3. */
+const RELAY = [
+  'if command -v nc >/dev/null 2>&1; then exec nc 127.0.0.1 "$1"; fi',
+  'exec python3 -c \'',
+  "import socket, sys, threading",
+  "s = socket.create_connection(('127.0.0.1', int(sys.argv[1])))",
+  "def up():",
+  "    while True:",
+  "        d = sys.stdin.buffer.read1(65536)",
+  "        if not d:",
+  "            s.shutdown(socket.SHUT_WR); return",
+  "        s.sendall(d)",
+  "threading.Thread(target=up, daemon=True).start()",
+  "while True:",
+  "    d = s.recv(65536)",
+  "    if not d: break",
+  "    sys.stdout.buffer.write(d); sys.stdout.buffer.flush()",
+  '\' "$1"',
+].join("\n");
+
+/** Public internet + cluster DNS: what internet-enabled sandboxes and egress proxies may reach. */
+const PUBLIC_EGRESS = [
+  { to: [{ ipBlock: { cidr: "0.0.0.0/0", except: NON_PUBLIC } }] },
+  {
+    to: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } }, podSelector: { matchLabels: { "k8s-app": "kube-dns" } } }],
+    ports: [{ protocol: "UDP", port: 53 }, { protocol: "TCP", port: 53 }],
+  },
+];
 
 /** API unreachable / overloaded / auth: another provider may work. NotFound, invalid specs: fatal. */
 export function isRetryableKubectlError(msg: string): boolean {

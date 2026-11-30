@@ -5,15 +5,16 @@
 > (Started as "OpenRouter for sandboxes"; repositioned 2026-11-28 after the market check — see Strategy update.)
 > This file is updated after every completed phase.
 
-## Current status (2026-11-29)
+## Current status (2026-11-30)
 | Area | State |
 |---|---|
-| Repo | https://github.com/0xkaushik-ai/boxwell — public, MIT, `main` pushed, **CI green** (Node 22, Node 24, Kubernetes) |
-| Verified on real engines in CI | **Docker, Podman, Kubernetes** (minikube + Calico) — shared 15-check conformance suite |
+| Repo | https://github.com/0xkaushik-ai/boxwell — public, MIT. Steps 18–19 **not yet committed/pushed**; new `kata` CI job unrun |
+| Verified on real engines | **Docker, Podman (CI), Kubernetes, Kubernetes + Kata microVMs** — shared 16-check conformance suite (now incl. egress) |
 | Experimental (built, not verified) | gVisor (Docker / Podman / Kubernetes RuntimeClass), **E2B, Daytona** (need API keys) |
-| Tests | 197 total: **127 pass** locally, 70 skip (live cloud, gVisor, local Podman); no leftovers |
+| Security layer | Egress allowlists (enforced outside the sandbox), policy (isolation floor, internet, domain ceiling, lifetime, rules), approvals (incl. MCP prompts), JSON-lines audit log |
+| Tests | 255 total: **181 pass** locally (incl. Kubernetes + Kata on the `kata` minikube profile), 74 skip (live cloud, gVisor, local Podman); no leftovers |
 | SDK features | Router (4 strategies, fallback, cooldown, isolation routing), presets, exec/files/streaming, background processes, ports |
-| MCP server | `boxwell-mcp`, 13 tools, session cleanup — tested over stdio |
+| MCP server | `boxwell-mcp`, 14 tools, session cleanup, `BOXWELL_POLICY` / `BOXWELL_AUDIT_LOG`, approvals via elicitation |
 | Distribution | Install from GitHub; **npm not published** (npm account needs 2FA) |
 | Users | **None yet** — README + announcement text ready to share (2026-11-28) |
 | Hosted product | Not started on purpose: no gateway, accounts, metering, abuse protection or billing |
@@ -22,8 +23,8 @@
 1. Share the README / announcement; talk to 5–10 people who run agents on their own infrastructure (validate the target user).
 2. Live gate: add `E2B_API_KEY` / `DAYTONA_API_KEY` to `.env`, run `npm test` (conformance runs automatically) — needs the user.
 3. Publish to npm once 2FA is enabled — needs the user.
-4. MicroVM isolation on own infrastructure: Kata Containers / Firecracker via Kubernetes RuntimeClass; verify gVisor.
-5. Security policy layer: egress allowlists, audit log of every command, approval hooks.
+4. Commit + push Steps 18–19 and get the new `kata` CI job green (KVM on GitHub runners).
+5. Verify gVisor (needs `sudo` to install runsc, or the minikube gvisor addon); QEMU/Firecracker Kata classes.
 
 ## Guiding decisions
 - **TypeScript SDK first**; hosted gateway / billing / dashboard come later.
@@ -56,8 +57,8 @@
 | 15 | Kubernetes provider (self-hosted, hardened, NetworkPolicy) | ✅ Done (2026-11-28) — verified locally + **CI job** (minikube + Calico) |
 | 16 | README repositioning + shareable announcement | ✅ Done (2026-11-28) — pushed, CI green |
 | 17 | User validation: share + talk to self-hosting agent builders | ⬜ Next |
-| 18 | MicroVM on own infra (Kata / Firecracker via RuntimeClass), verify gVisor | ⬜ |
-| 19 | Security policy: egress allowlist, audit log, approval hooks | ⬜ |
+| 18 | MicroVM on own infra (Kata via RuntimeClass) | ✅ Done (2026-11-30) — Kata 4.4 + Cloud Hypervisor verified locally (16/16 + own-kernel check); CI job added, not yet run. gVisor still unverified |
+| 19 | Security policy: egress allowlist, audit log, approval hooks | ✅ Done (2026-11-30) — egress verified on Docker, Kubernetes and Kata; Podman in CI pending |
 | 12 | 3rd cloud provider (Modal or Vercel Sandbox) | ⬜ Deprioritised (2026-11-28) — needs keys; security/self-hosted work comes first |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ Only if users ask — gateway, accounts, metering, abuse protection, billing all missing |
 
@@ -490,11 +491,42 @@ no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cl
 - Announcement text (short DM + longer post) written and handed to the user; it notes that install is from GitHub until npm publish.
 - Commits: `4db26df` (fallback fix), `91841da` (README). CI green on all three jobs.
 
+## Step 18 — MicroVMs on Kubernetes (Kata Containers) ✅ (2026-11-30)
+- Local cluster: separate minikube profile `kata` (Docker driver, **containerd**, Calico, 6 CPU / 6 GB); host has KVM with nested virt,
+  `/dev/kvm` and `/dev/vhost-vsock` visible in the node. Kata 4.4.0 installed with the kata-deploy Helm chart (helm binary in the scratchpad).
+- Runtime classes tried: `kata-qemu-runtime-rs` (vsock agent connect timeout) and `kata-qemu` (QMP error) **fail** under minikube's Docker
+  driver; **`kata-clh` and `kata-clh-runtime-rs` (Cloud Hypervisor) work**. Default for the new provider name `kubernetes-kata`: `kata-clh-runtime-rs`.
+- `kubectl port-forward` does not work with Kata (it dials the pod netns on the node; the server lives inside the VM). New
+  `portForward: "exec"` mode — each connection tunnelled through `kubectl exec` + `nc`/python3 relay — default for microVM runtimes.
+- Tests: Kata conformance (16/16) + "runs its own kernel" check (guest 6.18.62 vs host 6.19.14). Conformance now destroys sandboxes
+  after every test so microVMs don't pile up. CI: new `kata` job (KVM udev rule, vhost_vsock, minikube containerd, helm kata-deploy).
+
+## Step 19 — Security policy layer ✅ (2026-11-30)
+- **Egress allowlists** (`src/egress.ts`): `CreateOptions.egress = { allow: [...] }`, capability `egressAllowlist`, router requires it.
+  Sandbox has no route out + no external DNS; a dependency-free Node proxy (CONNECT + plain HTTP) allows listed hosts only (80/443
+  default), resolves itself, refuses private/loopback/link-local/CGNAT/metadata addresses, logs JSON lines (`Sandbox.egressLog()`).
+  - Docker/Podman: per-sandbox `--internal` network + proxy container (non-root, read-only, no caps) on a shared `boxwell-egress` network.
+    Docker's DNS refuses external names to a container whose only user-defined network is internal → that's why the proxy needs the
+    shared network. Proxy also forwards `ports`, so Docker ports now work **without** internet. Stale networks pruned after 10 min.
+  - Kubernetes: proxy pod + 2 per-sandbox NetworkPolicies (sandbox → its proxy only; proxy ← its sandbox only, → public IPs + DNS);
+    proxy and policies get ownerReferences to the sandbox pod (GC) and are deleted on destroy.
+  - Bugs found by the real-network test and fixed: Node BlockList matches IPv4 against `::ffff:0:0/96` (blocked every IPv4 address);
+    Happy Eyeballs gave up on IPv4 after 250 ms on slow Wi-Fi; A lookups timing out while AAAA answered → resolve IPv4 explicitly with retries.
+- **Policy** (`src/policy.ts`): `isolation` floor, `internet` allow/ask/deny, `allowedDomains` ceiling, `maxTimeoutSec`, ordered `rules`
+  (create/command/writeFile/readFile/listFiles/exposePort/killProcess/destroy; regex `match`), `default`. `approve` hook, fail-closed.
+  `PolicyError` never falls back. Docs say plainly: command regexes are guardrails, isolation + network are the wall.
+- **Audit log**: one record per operation (allowed / denied / failed) with decidedBy, rule, exit code, bytes, duration; env values never
+  logged. `jsonlAuditLog(path)` sink (mode 0600).
+- **MCP**: `allowDomains` on `sandbox_create`, new `sandbox_egress_log` tool (14 tools), `BOXWELL_POLICY`, `BOXWELL_AUDIT_LOG`;
+  "ask" → **MCP elicitation prompt** to the human; clients without elicitation get a clear denial.
+- README security example executed for real on Docker: `pip install requests` through the allowlist ✅, attacker domain 403 ✅,
+  `git push` blocked (no approver) ✅, `internet: true` denied by policy ✅, audit log complete ✅.
+
 ## How to run
 ```bash
 npm install
 npm run typecheck
-npm test        # 197 tests: 127 run locally; live cloud (E2B/Daytona) and gVisor/Podman suites skip until keys / engines exist
+npm test        # 255 tests: 181 run locally (with a Kata cluster); live cloud (E2B/Daytona) and gVisor/Podman suites skip until keys / engines exist
                 # Kubernetes suite runs against the current kubectl context: minikube start --driver=docker --cni=calico
                 # works offline once the images (alpine:3, python:3.12-alpine, node:24-alpine) are cached
 cp .env.example .env   # then add E2B_API_KEY / DAYTONA_API_KEY to run live tests

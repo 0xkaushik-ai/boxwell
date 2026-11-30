@@ -22,8 +22,9 @@ console.log(r.stdout, r.exitCode, box.provider);                    // "45\n" 0 
 await box.destroy();
 ```
 
-> **Status: 0.1.0, early but tested.** Docker, Podman and Kubernetes pass the same 15-check conformance suite against the real
-> engines on every push (CI). gVisor, E2B and Daytona are built but **not yet verified** against real engines/APIs — see [Providers](#providers).
+> **Status: 0.1.0, early but tested.** Docker, Podman, Kubernetes and Kubernetes + Kata (microVMs) pass the same conformance suite
+> against the real engines on every push (CI) — including egress allowlists enforced on real networks. gVisor, E2B and Daytona are
+> built but **not yet verified** against real engines/APIs — see [Providers](#providers).
 
 ---
 
@@ -43,8 +44,9 @@ other MCP client — see [MCP server](#mcp-server).
 
 | | |
 |---|---|
-| 🔒 **Secure by default** | No network unless you ask. All Linux capabilities dropped, no privilege escalation, PID limits (Docker/Podman), and a lifetime (`timeoutSec`) enforced by the engine or cluster even if your process crashes. On Kubernetes: no service-account token, and NetworkPolicies that keep even internet-enabled sandboxes away from private ranges, the cluster API, other sandboxes and the cloud metadata endpoint. |
-| 🧱 **Isolation you can require** | Every provider declares its isolation level (`container < gvisor < microvm`). Ask for `isolation: "gvisor"` before running untrusted code and Boxwell will never fall back to a plain container. |
+| 🔒 **Secure by default** | No network unless you ask — and when you do, it can be **only the domains you list** (`egress: { allow: ["pypi.org"] }`), enforced outside the sandbox. All Linux capabilities dropped, no privilege escalation, PID limits (Docker/Podman), and a lifetime (`timeoutSec`) enforced by the engine or cluster even if your process crashes. On Kubernetes: no service-account token, and NetworkPolicies that keep even internet-enabled sandboxes away from private ranges, the cluster API, other sandboxes and the cloud metadata endpoint. |
+| 🧱 **Isolation you can require** | Every provider declares its isolation level (`container < gvisor < microvm`). Ask for `isolation: "microvm"` before running untrusted code and Boxwell will never fall back to a plain container. **MicroVMs on your own cluster** with Kata Containers: each sandbox gets its own kernel. |
+| 🛡️ **Policy, approvals, audit log** | One policy for every provider: isolation floor, internet off/ask, domain ceiling, max lifetime, and rules for commands, files and ports (`allow` / `ask` / `deny`). "Ask" goes to your approver — or, over MCP, to the human as an approval prompt. Every operation lands in an audit log. |
 | 🏠 **Self-hostable** | Docker, Podman and Kubernetes adapters need no cloud account, no API key and no extra dependencies — your code never leaves your infrastructure. |
 | ✅ **Verified, not just written** | Every adapter must pass one shared conformance suite (files, streaming, timeouts, background processes, ports, network-off) against the real backend. The status table below says exactly what is verified. |
 | 🔀 **One API, many providers** | Same calls everywhere; portable presets (`python`, `node`, `base`); automatic fallback when a provider is down; `fastest` / `cheapest` routing; a built-in benchmark harness. |
@@ -71,6 +73,7 @@ Requires Node.js ≥ 22. Local providers need Docker or Podman; the Kubernetes p
 | Docker (local) | `docker` | `DockerProvider` | `container` (shared kernel) | – | ✅ | ✅ Conformance suite in CI |
 | [Podman](https://podman.io) (local, rootless) | `podman` | `PodmanProvider` | `container` | – | ✅ | ✅ Conformance suite in CI |
 | [Kubernetes](https://kubernetes.io) (self-hosted) | `kubernetes` | `KubernetesProvider` | `container`; `gvisor` / `microvm` via RuntimeClass | – | ✅ | ✅ Conformance suite in CI (minikube + Calico) |
+| Kubernetes + [Kata Containers](https://katacontainers.io) | `kubernetes-kata` | `KubernetesProvider({ runtimeClassName: "kata-clh-runtime-rs" })` | `microvm` (own kernel, Cloud Hypervisor) | – | ✅ | ✅ Conformance suite in CI (minikube + Kata 4.4) |
 | Docker + [gVisor](https://gvisor.dev) (local) | `gvisor` | `GVisorProvider` | `gvisor` (user-space kernel) | – | ✅ | 🧪 Experimental — unit-tested; not yet run on a real runsc engine |
 | Podman + gVisor (local) | `podman-gvisor` | `PodmanProvider({ runtime: "runsc" })` | `gvisor` | – | ✅ | 🧪 Experimental — as above |
 | Kubernetes + gVisor | `kubernetes-gvisor` | `KubernetesProvider({ runtimeClassName: "gvisor" })` | `gvisor` | – | ✅ | 🧪 Experimental — needs a cluster with the gVisor RuntimeClass |
@@ -118,6 +121,84 @@ new KubernetesProvider({ runtimeClassName: "gvisor" });     // name "kubernetes-
   ⚠️ This needs a network plugin that **enforces** NetworkPolicy (Calico, Cilium, …); e.g. `minikube start --cni=calico`.
 - Ports are reached with `kubectl port-forward` on `127.0.0.1`, so a sandbox can serve a dev server without any network access.
 - Lifetime (`timeoutSec`) is enforced by the cluster (`activeDeadlineSeconds`), even if your process crashes.
+
+### MicroVMs on your own cluster (Kata Containers)
+
+With [Kata Containers](https://katacontainers.io) every sandbox pod is a lightweight VM with **its own kernel**, so a kernel
+exploit inside the sandbox does not reach your node. Needs nodes with KVM (bare metal or nested virtualization).
+
+```bash
+helm install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.4.0 -n kube-system --wait
+kubectl get runtimeclass        # kata-clh-runtime-rs, kata-qemu-runtime-rs, ...
+```
+
+```ts
+const bw = new Boxwell({ providers: [
+  new KubernetesProvider({ runtimeClassName: "kata-clh-runtime-rs" }), // name "kubernetes-kata-clh-runtime-rs", isolation "microvm"
+  new DockerProvider(),
+]});
+await bw.create({ requires: { isolation: "microvm" } });           // never falls back to a plain container
+```
+
+Ports work too: `kubectl port-forward` can't reach into a VM, so for microVM runtimes Boxwell tunnels each connection through
+`kubectl exec` (needs `nc` or `python3` in the image; the presets have both). In the MCP server: `BOXWELL_PROVIDERS=kubernetes-kata`. Verified in CI on minikube (Docker driver, containerd) with Kata 4.4.0 and
+Cloud Hypervisor (`kata-clh-runtime-rs`); the QEMU runtime classes did not boot under minikube's Docker driver in our tests.
+
+## Egress allowlists
+
+Most agents don't need the whole internet — they need `pip install` or one API. Give them exactly that:
+
+```ts
+const box = await bw.create({ preset: "python", egress: { allow: ["pypi.org", "*.pythonhosted.org"] } });
+await box.exec("pip install requests");          // works
+await box.exec("curl https://attacker.example"); // blocked
+await box.egressLog();                           // [{ host: "pypi.org", allowed: true }, { host: "attacker.example", allowed: false, ... }]
+```
+
+How it is enforced — without trusting anything inside the sandbox:
+
+- The sandbox has **no route out** (Docker/Podman: a private `--internal` network; Kubernetes: NetworkPolicy) and **no external DNS**.
+- The only thing it can reach is a small, dependency-free egress proxy ([`src/egress.ts`](src/egress.ts), ~150 lines) running next to it,
+  non-root, read-only, with no capabilities. `HTTP(S)_PROXY` is set for you, so curl, pip, npm, Python and Node just work.
+- The proxy allows only listed hosts (`*.domain` = subdomains, default ports 80/443, `host:port` for others), resolves names itself
+  and **refuses private, loopback, link-local and metadata addresses** — an allowlisted name pointing at an internal IP is still blocked.
+- Tools that ignore the proxy simply get no network: it fails closed. Raw TCP, UDP and DNS tunnelling have nowhere to go.
+- Providers that can't enforce an allowlist (E2B, Daytona today) are never chosen for such a sandbox.
+
+Bonus: on Docker/Podman, `ports` now work **without** giving the sandbox network — the proxy publishes them.
+
+## Security policy, approvals and audit log
+
+```ts
+import { Boxwell, jsonlAuditLog } from "boxwell";
+
+const bw = new Boxwell({
+  providers,
+  policy: {
+    isolation: "microvm",                         // floor for every sandbox
+    internet: "deny",                             // unrestricted internet: "allow" | "ask" | "deny"
+    allowedDomains: ["pypi.org", "*.pythonhosted.org", "registry.npmjs.org"], // ceiling for egress allowlists
+    maxTimeoutSec: 3600,                          // also the default lifetime
+    rules: [                                      // first match wins; default "allow" (set default: "deny" for allowlist mode)
+      { action: "command", match: "^git push", decision: "ask", reason: "publishes code" },
+      { action: "command", match: "\\brm -rf /($|\\s)", decision: "deny" },
+      { action: ["writeFile", "readFile"], match: "^/etc/", decision: "deny" },
+      { action: "exposePort", match: "^22$", decision: "deny" },
+    ],
+  },
+  approve: async (req) => askOnSlack(`${req.action}: ${req.target} — ${req.reason}`), // "ask" decisions; none = deny
+  audit: jsonlAuditLog("boxwell-audit.jsonl"),     // one JSON line per operation, allowed or denied
+});
+```
+
+- Actions: `create` (matches the image or `preset:<name>`), `command` (exec and background processes), `writeFile`, `readFile`,
+  `listFiles`, `exposePort`, `killProcess`, `destroy`.
+- Approvals **fail closed**: no approver, an approver that throws, or anything but `true` denies. Denials throw `PolicyError` and are never retried on another provider.
+- Audit records: time, operation, target, provider, sandbox, decision and who decided (policy / rule / approval / default), exit code,
+  duration, bytes, error. Env var **values are never logged**, only their names.
+- **What is a boundary and what isn't:** isolation, network and lifetime are enforced by the engine — code in the sandbox can't get
+  around them. Command and path rules match the *text* of a request; a determined attacker can phrase a command so a pattern misses it.
+  Use rules as guardrails and approval triggers, and rely on isolation + egress allowlists as the wall.
 
 ## Routing
 
@@ -185,10 +266,13 @@ Background processes, file listing and port waiting are implemented once on top 
 
 ## MCP server
 
-`boxwell-mcp` exposes the router as 13 MCP tools (`sandbox_create`, `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`,
+`boxwell-mcp` exposes the router as 14 MCP tools (`sandbox_create`, `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`,
 `sandbox_list_files`, `sandbox_start_process`, `sandbox_list_processes`, `sandbox_process_logs`, `sandbox_kill_process`,
-`sandbox_get_port_url`, `sandbox_list`, `sandbox_destroy`, `providers_status`), with read-only / destructive annotations.
-`sandbox_create` takes `preset` (portable environment) and `isolation` arguments, so an agent can ask for `gvisor` or `microvm` before running untrusted code.
+`sandbox_get_port_url`, `sandbox_egress_log`, `sandbox_list`, `sandbox_destroy`, `providers_status`), with read-only / destructive annotations.
+`sandbox_create` takes `preset`, `isolation` and `allowDomains` arguments, so an agent can ask for a microVM that may only reach PyPI.
+
+With `BOXWELL_POLICY` set, requests the policy marks `ask` are shown **to the human as an approval prompt** in the MCP client
+(elicitation). Clients that can't show prompts get a clear denial, never a silent allow.
 
 ```bash
 # Claude Code
@@ -209,12 +293,17 @@ claude mcp add boxwell -- npx -y -p github:0xkaushik-ai/boxwell boxwell-mcp
 
 | Env var | Default |
 |---|---|
-| `BOXWELL_PROVIDERS` | `docker` + each cloud provider whose key is set. Names: `docker`, `gvisor`, `podman`, `podman-gvisor`, `kubernetes`, `kubernetes-gvisor`, `e2b`, `daytona` |
+| `BOXWELL_PROVIDERS` | `docker` + each cloud provider whose key is set. Names: `docker`, `gvisor`, `podman`, `podman-gvisor`, `kubernetes`, `kubernetes-gvisor`, `kubernetes-kata`, `e2b`, `daytona` |
 | `BOXWELL_STRATEGY` | `priority` |
 | `BOXWELL_DOCKER_IMAGE` | `python:3.12-alpine` (docker, gvisor, podman and kubernetes) |
 | `BOXWELL_DEFAULT_TIMEOUT_SEC` | `3600` |
 | `BOXWELL_KEEP_ON_EXIT` | off — sandboxes created in a session are destroyed when the client disconnects |
 | `BOXWELL_DEBUG` | off — logs routing events to stderr |
+| `BOXWELL_POLICY` | none — path to a JSON policy file (same shape as `policy` above, `match` as strings) |
+| `BOXWELL_AUDIT_LOG` | none — path of a JSON-lines audit log |
+
+The `kubernetes` providers use your current `kubectl` context and the `boxwell` namespace (created automatically).
+For a different context or namespace, use the SDK: `new KubernetesProvider({ context, namespace })`.
 
 ## Benchmarks
 
@@ -248,9 +337,11 @@ npm run bench -- --providers docker
 
 ## Roadmap
 
+What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+
 - Verify gVisor, E2B and Daytona against real engines/APIs (they run the same conformance suite once available)
-- MicroVM isolation on your own infrastructure (Kata Containers / Firecracker on Kubernetes)
-- Security policy: egress allowlists, audit log of every command, approval hooks for risky actions
+- Firecracker (kata-fc) and QEMU-based Kata runtime classes; egress allowlists on E2B/Daytona where their APIs allow it
+- Policy: resource quotas per agent/session, audit log shipping (OpenTelemetry / SIEM)
 - Pause / resume for providers that support it
 - Publish to npm
 

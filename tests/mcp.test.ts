@@ -4,7 +4,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ensureImage } from "./images.js";
-import { createBoxwellMcpServer } from "../src/mcp/server.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { createBoxwellMcpServer, mcpApprover } from "../src/mcp/server.js";
+import type { AuditRecord } from "../src/policy.js";
 import { MockProvider } from "../src/providers/mock.js";
 import { Boxwell } from "../src/router.js";
 
@@ -20,12 +23,71 @@ async function inMemoryClient(bw: Boxwell, opts = {}) {
   return { client, call };
 }
 
+/** Client that answers approval prompts (elicitation) with `answer`, recording the messages. */
+async function approvingClient(answer: "approve" | "decline" | "none", policy = { rules: [{ action: "command" as const, match: "^rm ", decision: "ask" as const, reason: "deletes files" }] }) {
+  let server: McpServer | undefined;
+  const audit: AuditRecord[] = [];
+  const bw = new Boxwell({ providers: [new MockProvider()], policy, approve: mcpApprover(() => server), audit: (r) => { audit.push(r); } });
+  server = createBoxwellMcpServer(bw);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" }, { capabilities: answer === "none" ? {} : { elicitation: {} } });
+  const prompts: string[] = [];
+  if (answer !== "none") {
+    client.setRequestHandler(ElicitRequestSchema, async (req) => {
+      prompts.push((req.params as { message: string }).message);
+      return answer === "approve" ? { action: "accept", content: { approve: true } } : { action: "decline" };
+    });
+  }
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const call = async (name: string, args: Record<string, unknown> = {}) => (await client.callTool({ name, arguments: args })) as Result;
+  const id = JSON.parse(textOf(await call("sandbox_create"))).sandboxId as string;
+  return { call, id, prompts, audit };
+}
+
+describe("MCP: policy approvals through the client (elicitation)", () => {
+  it("asks the human and runs the command when approved", async () => {
+    const { call, id, prompts, audit } = await approvingClient("approve");
+    const r = await call("sandbox_exec", { sandboxId: id, command: "rm -rf /tmp/x" });
+    expect(r.isError).toBeFalsy();
+    expect(prompts[0]).toMatch(/Action: command\nTarget: rm -rf \/tmp\/x[\s\S]*Reason: deletes files/);
+    expect(audit.find((x) => x.op === "exec")).toMatchObject({ decision: "allow", decidedBy: "approval" });
+    // Commands that don't match the rule don't prompt.
+    await call("sandbox_exec", { sandboxId: id, command: "ls" });
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("blocks when the human declines", async () => {
+    const { call, id, audit } = await approvingClient("decline");
+    const r = await call("sandbox_exec", { sandboxId: id, command: "rm -rf /" });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/blocked by policy/);
+    expect(audit.find((x) => x.op === "exec")).toMatchObject({ decision: "deny", decidedBy: "approval" });
+  });
+
+  it("fails closed with a clear message when the client can't show prompts", async () => {
+    const { call, id } = await approvingClient("none");
+    const r = await call("sandbox_exec", { sandboxId: id, command: "rm -rf /" });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/cannot show approval prompts/);
+  });
+});
+
 describe("MCP server (in-memory, mock providers)", () => {
+  it("passes allowDomains through as an egress allowlist", async () => {
+    const p = new MockProvider({ capabilities: { internet: true, egressAllowlist: true } });
+    const { call } = await inMemoryClient(new Boxwell({ providers: [p] }));
+    const r = await call("sandbox_create", { allowDomains: ["PyPI.org", "*.pythonhosted.org"] });
+    expect(r.isError).toBeFalsy();
+    expect(p.createCalls[0].egress).toEqual({ allow: ["pypi.org", "*.pythonhosted.org"] });
+    const id = JSON.parse(textOf(r)).sandboxId;
+    expect(JSON.parse(textOf(await call("sandbox_egress_log", { sandboxId: id })))).toEqual([]);
+  });
+
   it("exposes the full tool set with schemas and annotations", async () => {
     const { client } = await inMemoryClient(new Boxwell({ providers: [new MockProvider()] }));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
-      "providers_status", "sandbox_create", "sandbox_destroy", "sandbox_exec", "sandbox_get_port_url",
+      "providers_status", "sandbox_create", "sandbox_destroy", "sandbox_egress_log", "sandbox_exec", "sandbox_get_port_url",
       "sandbox_kill_process", "sandbox_list", "sandbox_list_files", "sandbox_list_processes",
       "sandbox_process_logs", "sandbox_read_file", "sandbox_start_process", "sandbox_write_file",
     ]);

@@ -5,7 +5,7 @@
  *   npm run bench -- --providers docker,e2b --iterations 10
  *
  * Options:
- *   --providers   comma list (docker,gvisor,podman,podman-gvisor,kubernetes,kubernetes-gvisor,e2b,daytona). Default: docker + cloud providers whose key is set.
+ *   --providers   comma list (docker,gvisor,podman,podman-gvisor,kubernetes,kubernetes-gvisor,kubernetes-kata,e2b,daytona). Default: docker + cloud providers whose key is set.
  *   --iterations  measured runs per provider (default 5)
  *   --warmup      unmeasured runs first (default 1)
  *   --warm-execs  warm commands per run (default 3)

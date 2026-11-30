@@ -1,3 +1,5 @@
+import { normalizeEgressAllow } from "./egress.js";
+import { Guard, type Approver, type AuditSink, type PolicyConfig } from "./policy.js";
 import { Sandbox } from "./sandbox.js";
 import {
   ProviderError,
@@ -41,6 +43,12 @@ export interface BoxwellOptions {
    * Counts as one observed sample for the "fastest" strategy, so routing is good from the first call.
    */
   latencyHints?: Record<string, number>;
+  /** Security policy: isolation floor, network and lifetime limits, rules for commands/files/ports. */
+  policy?: PolicyConfig;
+  /** Called for requests the policy marks "ask". Without one, those requests are denied. */
+  approve?: Approver;
+  /** Receives one record per operation (allowed or denied), e.g. `jsonlAuditLog("audit.jsonl")`. */
+  audit?: AuditSink | AuditSink[];
 }
 
 export interface RouteOptions extends CreateOptions {
@@ -75,6 +83,7 @@ export class Boxwell {
   private readonly latencyHints: Record<string, number>;
   private readonly stats = new Map<string, { creates: number; failures: number; totalCreateMs: number; coolingDownUntil?: number }>();
   private readonly live = new Set<Sandbox>();
+  private readonly guard?: Guard;
   private rr = 0;
 
   constructor(opts: BoxwellOptions) {
@@ -91,6 +100,9 @@ export class Boxwell {
     this.cooldownMs = opts.cooldownMs ?? 30_000;
     this.onEvent = opts.onEvent;
     this.latencyHints = opts.latencyHints ?? {};
+    if (opts.policy || opts.approve || opts.audit) {
+      this.guard = new Guard(opts.policy, opts.approve, opts.audit === undefined ? [] : [opts.audit].flat());
+    }
   }
 
   /** Create a sandbox on the best available provider, falling back on retryable errors. */
@@ -103,6 +115,41 @@ export class Boxwell {
     if (preset && createOpts.image) {
       throw new RoutingError(`pass either image (provider-specific) or preset (portable), not both`, []);
     }
+    if (createOpts.egress) {
+      if (createOpts.internet) throw new RoutingError("pass either internet: true (unrestricted) or egress (allowlist), not both", []);
+      createOpts.egress = { allow: normalizeEgressAllow(createOpts.egress.allow) };
+      requires.egressAllowlist = true;
+    }
+    const target = createOpts.image ?? (preset ? `preset:${preset}` : "default");
+    let decided: Awaited<ReturnType<Guard["checkCreate"]>>["decided"] | undefined;
+    if (this.guard) {
+      const r = await this.guard.checkCreate({
+        target, internet: createOpts.internet, egress: createOpts.egress?.allow, timeoutSec: createOpts.timeoutSec, isolation: requires.isolation,
+      });
+      if (r.isolation) requires.isolation = r.isolation;
+      if (r.timeoutSec) createOpts.timeoutSec = r.timeoutSec;
+      decided = r.decided;
+    }
+    const auditCreate = (extra: { provider?: string; sandboxId?: string; error?: string; durationMs: number }) => this.guard?.audit({
+      op: "create", target, decision: "allow", ...decided!, ...extra,
+      details: {
+        isolation: extra.provider ? this.capabilitiesOf(extra.provider)?.isolation : requires.isolation,
+        internet: !!createOpts.internet, egress: createOpts.egress?.allow, timeoutSec: createOpts.timeoutSec, ports: createOpts.ports,
+      },
+    });
+    const started = Date.now();
+    try {
+      const box = await this.route(provider, requires, createOpts);
+      auditCreate({ provider: box.provider, sandboxId: box.id, durationMs: Date.now() - started });
+      return box;
+    } catch (e) {
+      auditCreate({ error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - started });
+      throw e;
+    }
+  }
+
+  private async route(provider: string | undefined, requires: Requirements, createOpts: CreateOptions): Promise<Sandbox> {
+    const { preset } = createOpts;
     const candidates = this.candidates(provider, requires).filter((p) => !preset || supportsPreset(p.presets, preset));
     if (!candidates.length) {
       throw new RoutingError(`no provider matches ${JSON.stringify({ provider, requires, preset })}`, []);
@@ -198,10 +245,13 @@ export class Boxwell {
     try { this.onEvent?.(e); } catch { /* a broken logger must never break routing */ }
   }
 
-  private readonly hooks = {
-    emit: (e: BoxwellEvent) => this.emit(e),
-    onDestroyed: (box: Sandbox) => { this.live.delete(box); },
-  };
+  private get hooks() {
+    return {
+      emit: (e: BoxwellEvent) => this.emit(e),
+      onDestroyed: (box: Sandbox) => { this.live.delete(box); },
+      guard: this.guard,
+    };
+  }
 
   private candidates(provider?: string, requires: Requirements = {}): SandboxProvider[] {
     let list = this.providers.filter((p) =>

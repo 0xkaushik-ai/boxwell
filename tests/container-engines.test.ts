@@ -163,7 +163,7 @@ describe("PodmanProvider (fake podman CLI)", () => {
 
     const bad = fakeCli([{ match: "^run ", stdout: "box2\n" }, { match: "^exec ", code: 1, stderr: "chmod: /: Operation not permitted\n" }]);
     await expect(new PodmanProvider({ podmanPath: bad.bin }).create()).rejects.toThrow(/could not make \/ writable/);
-    expect(bad.calls()[2]).toEqual(["rm", "-f", "box2"]);
+    expect(bad.calls()).toContainEqual(["rm", "-f", "box2"]);
   });
 
   it("tells podman's own errors apart from the command's exit code", async () => {

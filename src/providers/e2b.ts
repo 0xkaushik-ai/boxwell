@@ -94,6 +94,8 @@ export class E2BProvider implements SandboxProvider {
   }
 
   async create(opts: CreateOptions = {}): Promise<SandboxInfo> {
+    // Fail closed: never turn an allowlist into unrestricted internet.
+    if (opts.egress) throw new ProviderError(`${this.name}: egress allowlists are not supported`, this.name, false);
     const sdk = await this.load();
     try {
       const sbx = await sdk.Sandbox.create(opts.image ?? this.defaultTemplate, {

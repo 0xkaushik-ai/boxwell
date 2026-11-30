@@ -7,7 +7,8 @@
  * and the agent features Boxwell builds on top of exec (background processes, file listing, ports),
  * so a new adapter is "done" when this suite is green against the real backend.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { lookup } from "node:dns/promises";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Boxwell } from "../src/router.js";
 import { ProviderError, type CreateOptions, type SandboxProvider } from "../src/types.js";
 
@@ -31,7 +32,7 @@ export interface ConformanceOptions {
   lifetimeGraceMs?: number;
   /**
    * Ports check: a python dev server must be reachable from this machine via getPortUrl.
-   * Options merged into create (Docker needs internet: true to publish ports). false = skip.
+   * Options merged into create. false = skip.
    */
   ports?: false | { createOptions?: CreateOptions };
 }
@@ -50,6 +51,11 @@ export function runConformance(o: ConformanceOptions): void {
     const bw = new Boxwell({ providers: [p] });
 
     beforeAll(async () => { await o.setup?.(); }, 600_000);
+    // Clean up after every test, so heavy sandboxes (microVMs) don't pile up.
+    afterEach(async () => {
+      await bw.destroyAll();
+      await Promise.allSettled(created.splice(0).map((id) => p.destroy(id)));
+    }, 120_000);
     afterAll(async () => {
       await bw.destroyAll();
       await Promise.allSettled(created.map((id) => p.destroy(id)));
@@ -179,5 +185,60 @@ export function runConformance(o: ConformanceOptions): void {
       expect(res.status).toBe(200);
       expect(await res.text()).toContain("<h1>boxwell</h1>");
     }, t + 60_000);
+
+    // --- egress allowlist (providers that declare egressAllowlist) --------------
+
+    it.skipIf(!p.capabilities.egressAllowlist)("egress allowlist: only listed domains, no bypass, no DNS; ports still work", async (ctx) => {
+      // Needs real internet on this machine; skip (don't fail) when offline.
+      const online = await Promise.race([lookup("example.com").then(() => true, () => false), new Promise<boolean>((r) => setTimeout(() => r(false), 10_000))]);
+      if (!online) ctx.skip();
+
+      const b = await bw.create({ ...o.createOptions, preset: o.createOptions?.image ? undefined : "python", egress: { allow: ["example.com"] }, ports: [8000] });
+      await b.writeFile("/tmp/egress.py", EGRESS_PROBE);
+      const r = await b.exec("python3 /tmp/egress.py", { timeoutSec: 90 });
+      expect(r.exitCode, r.stderr).toBe(0);
+      const got = JSON.parse(r.stdout) as Record<string, string | number>;
+      expect(got.allowed, "allowlisted domain through the proxy").toBe(200);
+      expect(got.denied, "domain not on the allowlist").not.toBe(200);
+      expect(got.bypass, "ignoring the proxy must not work").not.toBe(200);
+      expect(got.dns, "no external DNS inside the sandbox").toBe("blocked");
+      expect(got.raw, "no direct TCP to the internet").toBe("blocked");
+
+      const log = await b.egressLog();
+      expect(log.some((e) => e.host === "example.com" && e.allowed)).toBe(true);
+      expect(log.some((e) => e.host === "www.iana.org" && !e.allowed)).toBe(true);
+
+      // A dev server is still reachable from this machine without giving the sandbox internet.
+      await b.writeFile("/tmp/site/index.html", "<h1>behind proxy</h1>");
+      await b.startProcess("python3 -m http.server 8000", { cwd: "/tmp/site" });
+      await b.waitForPort(8000, { timeoutSec: 30 });
+      const { url, headers } = await b.getPortUrl(8000);
+      expect(await (await fetch(url, { headers })).text()).toContain("behind proxy");
+    }, t + 120_000);
   });
 }
+
+/** Runs inside the sandbox: what can and cannot leave it. Prints one JSON object. */
+const EGRESS_PROBE = `
+import json, socket, urllib.request
+def get(url, proxy=True):
+    try:
+        opener = urllib.request.build_opener() if proxy else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(url, timeout=20).status
+    except Exception as e:
+        return type(e).__name__
+def dns(host):
+    try:
+        socket.getaddrinfo(host, 443)
+        return "resolved"
+    except Exception:
+        return "blocked"
+def raw(ip):
+    try:
+        socket.create_connection((ip, 443), timeout=5).close()
+        return "connected"
+    except Exception:
+        return "blocked"
+print(json.dumps({"allowed": get("https://example.com"), "denied": get("https://www.iana.org"),
+                  "bypass": get("https://example.com", proxy=False), "dns": dns("example.com"), "raw": raw("1.1.1.1")}))
+`;

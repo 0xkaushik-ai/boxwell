@@ -91,6 +91,8 @@ export class DaytonaProvider implements SandboxProvider {
   }
 
   async create(opts: CreateOptions = {}): Promise<SandboxInfo> {
+    // Fail closed: never turn an allowlist into unrestricted internet.
+    if (opts.egress) throw new ProviderError(`${this.name}: egress allowlists are not supported`, this.name, false);
     const client = await this.load();
     const base: Record<string, unknown> = {
       envVars: opts.env,

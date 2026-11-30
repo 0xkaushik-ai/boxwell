@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
+import type { AuditRecord, Guard, PolicyAction } from "./policy.js";
 import { shq, wrapCommand } from "./providers/util.js";
 import {
   ProviderError,
+  type EgressLogEntry,
   type ExecOptions,
   type ExecResult,
   type FileEntry,
@@ -17,6 +19,8 @@ export interface SandboxHooks {
     | { type: "exec"; provider: string; sandboxId: string; command: string; exitCode: number; durationMs: number }
     | { type: "destroy"; provider: string; sandboxId: string; lifetimeMs: number; estimatedCostUsd?: number }): void;
   onDestroyed(box: Sandbox): void;
+  /** Policy + audit log, when the router has one. */
+  guard?: Guard;
 }
 
 /** Where background-process state lives inside every sandbox. */
@@ -48,18 +52,21 @@ export class Sandbox {
   // --- core ----------------------------------------------------------------
 
   async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
-    const start = Date.now();
-    const r = await this.impl.exec(this.id, command, opts);
-    this.hooks.emit({ type: "exec", provider: this.provider, sandboxId: this.id, command, exitCode: r.exitCode, durationMs: Date.now() - start });
-    return r;
+    return this.guarded("exec", "command", command, async () => {
+      const start = Date.now();
+      const r = await this.impl.exec(this.id, command, opts);
+      this.hooks.emit({ type: "exec", provider: this.provider, sandboxId: this.id, command, exitCode: r.exitCode, durationMs: Date.now() - start });
+      return r;
+    }, (r) => ({ exitCode: r.exitCode, details: opts?.cwd || opts?.env ? { cwd: opts.cwd, envKeys: opts.env && Object.keys(opts.env) } : undefined }));
   }
 
   writeFile(path: string, content: string | Uint8Array): Promise<void> {
-    return this.impl.writeFile(this.id, path, content);
+    const bytes = typeof content === "string" ? Buffer.byteLength(content) : content.length;
+    return this.guarded("writeFile", "writeFile", path, () => this.impl.writeFile(this.id, path, content), () => ({ bytes }));
   }
 
   readFile(path: string): Promise<Uint8Array> {
-    return this.impl.readFile(this.id, path);
+    return this.guarded("readFile", "readFile", path, () => this.impl.readFile(this.id, path), (b) => ({ bytes: b.length }));
   }
 
   async readText(path: string): Promise<string> {
@@ -68,7 +75,7 @@ export class Sandbox {
 
   async destroy(): Promise<void> {
     if (this.destroyed) return;
-    await this.impl.destroy(this.id);
+    await this.guarded("destroy", "destroy", this.id, () => this.impl.destroy(this.id));
     this.destroyed = true;
     this.hooks.onDestroyed(this);
     const lifetimeMs = Date.now() - this.createdAt.getTime();
@@ -83,6 +90,10 @@ export class Sandbox {
 
   /** List the direct children of a directory (hidden files included). */
   async listFiles(dir: string): Promise<FileEntry[]> {
+    return this.guarded("listFiles", "listFiles", dir, () => this.listFilesRaw(dir), (l) => ({ details: { entries: l.length } }));
+  }
+
+  private async listFilesRaw(dir: string): Promise<FileEntry[]> {
     const script = [
       'cd "$1" || exit 2',
       "for f in * .[!.]* ..?*; do",
@@ -109,6 +120,10 @@ export class Sandbox {
    * Output is captured to files inside the sandbox; read it with processLogs().
    */
   async startProcess(command: string, opts: { cwd?: string; env?: Record<string, string> } = {}): Promise<ProcessInfo> {
+    return this.guarded("startProcess", "command", command, () => this.startProcessRaw(command, opts), (p) => ({ details: { processId: p.id } }));
+  }
+
+  private async startProcessRaw(command: string, opts: { cwd?: string; env?: Record<string, string> }): Promise<ProcessInfo> {
     const id = `p${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
     const d = `${PROC_ROOT}/${id}`;
     const inner = `${wrapCommand(command, opts.cwd, opts.env)}; echo $? > ${shq(`${d}/exit`)}`;
@@ -158,7 +173,8 @@ export class Sandbox {
   async processLogs(processId: string): Promise<{ stdout: string; stderr: string }> {
     assertProcessId(processId);
     const d = `${PROC_ROOT}/${processId}`;
-    const [stdout, stderr] = await Promise.all([this.readText(`${d}/out`), this.readText(`${d}/err`)]).catch(() => {
+    const text = async (p: string) => new TextDecoder().decode(await this.impl.readFile(this.id, p));
+    const [stdout, stderr] = await Promise.all([text(`${d}/out`), text(`${d}/err`)]).catch(() => {
       throw new ProviderError(`no such process: ${processId}`, this.provider, false);
     });
     return { stdout, stderr };
@@ -167,6 +183,10 @@ export class Sandbox {
   /** Stop a background process and its children (SIGTERM, then SIGKILL after `graceSec`). */
   async killProcess(processId: string, graceSec = 2): Promise<void> {
     assertProcessId(processId);
+    return this.guarded("killProcess", "killProcess", processId, () => this.killProcessRaw(processId, graceSec));
+  }
+
+  private async killProcessRaw(processId: string, graceSec: number): Promise<void> {
     const d = `${PROC_ROOT}/${processId}`;
     const script = [
       `pid=$(cat ${shq(`${d}/pid`)} 2>/dev/null) || exit 3`,
@@ -211,7 +231,39 @@ export class Sandbox {
     if (!this.impl.capabilities.ports || !this.impl.getPortUrl) {
       throw new ProviderError(`${this.provider} does not support exposing ports`, this.provider, false);
     }
-    return this.impl.getPortUrl(this.id, port);
+    return this.guarded("getPortUrl", "exposePort", String(port), () => this.impl.getPortUrl!(this.id, port));
+  }
+
+  // --- network -------------------------------------------------------------
+
+  /**
+   * Every destination the sandbox tried to reach through its egress proxy, allowed or blocked.
+   * Only for sandboxes created with `egress`; empty otherwise.
+   */
+  async egressLog(): Promise<EgressLogEntry[]> {
+    return this.impl.egressLog ? this.impl.egressLog(this.id) : [];
+  }
+
+  // --- policy --------------------------------------------------------------
+
+  /** Check the policy, run the operation, and write one audit record (allowed, denied or failed). */
+  private async guarded<T>(
+    op: string, action: PolicyAction, target: string, fn: () => Promise<T>,
+    details?: (r: T) => Partial<AuditRecord>,
+  ): Promise<T> {
+    const g = this.hooks.guard;
+    if (!g) return fn();
+    const ctx = { provider: this.provider, sandboxId: this.id };
+    const decided = await g.check({ action, target, ...ctx }, op);
+    const start = Date.now();
+    try {
+      const r = await fn();
+      g.audit({ op, target, ...ctx, decision: "allow", ...decided, durationMs: Date.now() - start, ...details?.(r) });
+      return r;
+    } catch (e) {
+      g.audit({ op, target, ...ctx, decision: "allow", ...decided, durationMs: Date.now() - start, error: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
   }
 }
 

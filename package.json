@@ -1,7 +1,7 @@
 {
   "name": "boxwell",
   "version": "0.1.0",
-  "description": "OpenRouter for sandboxes: one API and MCP server in front of Docker, E2B, Daytona and more, with routing, fallback and benchmarks.",
+  "description": "Secure sandboxes for AI agents: one TypeScript SDK and MCP server for Docker, Podman, Kubernetes and cloud providers, locked down by default.",
   "keywords": [
     "sandbox",
     "code-execution",
@@ -11,6 +11,10 @@
     "e2b",
     "daytona",
     "docker",
+    "podman",
+    "kubernetes",
+    "gvisor",
+    "security",
     "router",
     "llm"
   ],

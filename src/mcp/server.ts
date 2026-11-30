@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { Approver } from "../policy.js";
 import type { Boxwell, Sandbox } from "../router.js";
 import { ProviderError } from "../types.js";
 
@@ -58,13 +59,16 @@ export function createBoxwellMcpServer(bw: Boxwell, opts: BoxwellMcpOptions = {}
     title: "Create sandbox",
     description:
       "Create an isolated sandbox for running code. Boxwell picks a provider (Docker, E2B, Daytona, ...) " +
-      "and falls back automatically if one is down. Network is OFF unless internet=true. Returns the sandbox ID.",
+      "and falls back automatically if one is down. Network is OFF unless internet=true (everything) or allowDomains " +
+      "(only those domains, e.g. [\"pypi.org\", \"*.pythonhosted.org\"] to pip install). Prefer allowDomains over internet. Returns the sandbox ID.",
     inputSchema: {
       preset: z.enum(["base", "python", "node"]).optional().describe(
         "Portable environment, works on every provider: base (sh + coreutils), python (python3 + pip), node (node + npm). Prefer this over image."),
       image: z.string().optional().describe("Provider-specific image/template (Docker image, E2B template, Daytona image). Don't combine with preset. Omit for the default."),
-      internet: z.boolean().optional().describe("Allow outbound network access. Default false."),
-      ports: z.array(z.number().int().min(1).max(65535)).optional().describe("Ports you will open a URL to later (dev servers). On Docker this also needs internet=true."),
+      internet: z.boolean().optional().describe("Allow unrestricted outbound network access. Default false."),
+      allowDomains: z.array(z.string()).optional().describe(
+        "Allow outbound HTTP(S) only to these domains (\"*.example.com\" = subdomains), enforced outside the sandbox. Don't combine with internet."),
+      ports: z.array(z.number().int().min(1).max(65535)).optional().describe("Ports you will open a URL to later (dev servers)."),
       timeoutSec: z.number().int().min(0).optional().describe(`Auto-destroy after N seconds. Default ${defaultTimeoutSec}.`),
       provider: z.string().optional().describe("Force a specific provider by name."),
       isolation: z.enum(["container", "gvisor", "microvm"]).optional().describe(
@@ -74,8 +78,11 @@ export function createBoxwellMcpServer(bw: Boxwell, opts: BoxwellMcpOptions = {}
     },
   }, safe(async (a) => {
     const timeoutSec = a.timeoutSec ?? (defaultTimeoutSec || undefined);
-    const { isolation, ...rest } = a;
-    const h = await bw.create({ ...rest, timeoutSec: timeoutSec || undefined, requires: isolation ? { isolation } : undefined });
+    const { isolation, allowDomains, ...rest } = a;
+    const h = await bw.create({
+      ...rest, timeoutSec: timeoutSec || undefined, requires: isolation ? { isolation } : undefined,
+      ...(allowDomains ? { egress: { allow: allowDomains } } : {}),
+    });
     handles.set(h.id, h);
     return json({ sandboxId: h.id, provider: h.provider, isolation: bw.capabilitiesOf(h.provider)?.isolation ?? "unknown", timeoutSec: timeoutSec ?? null });
   }));
@@ -183,6 +190,13 @@ export function createBoxwellMcpServer(bw: Boxwell, opts: BoxwellMcpOptions = {}
     return json(await b.getPortUrl(port));
   }));
 
+  server.registerTool("sandbox_egress_log", {
+    title: "Network log",
+    description: "Every destination a sandbox created with allowDomains tried to reach, and whether it was allowed. Use it when a download fails.",
+    inputSchema: { sandboxId },
+    annotations: { readOnlyHint: true },
+  }, safe(async ({ sandboxId: id }) => json(await (await box(id)).egressLog())));
+
   server.registerTool("sandbox_list", {
     title: "List sandboxes",
     description: "All live Boxwell sandboxes across every configured provider.",
@@ -219,6 +233,29 @@ export function createBoxwellMcpServer(bw: Boxwell, opts: BoxwellMcpOptions = {}
   }));
 
   return server;
+}
+
+/**
+ * Approver that asks the human through the MCP client (elicitation): used for requests the policy
+ * marks "ask". Clients without elicitation support get a clear denial instead of a silent allow.
+ */
+export function mcpApprover(getServer: () => McpServer | undefined): Approver {
+  return async (req) => {
+    const server = getServer()?.server;
+    if (!server?.getClientCapabilities()?.elicitation) {
+      throw new Error("this MCP client cannot show approval prompts (elicitation); change the policy or use a client that supports it");
+    }
+    const where = req.sandboxId ? `\nSandbox: ${req.sandboxId} (${req.provider})` : "";
+    const r = await server.elicitInput({
+      message: `Boxwell policy needs your approval.\nAction: ${req.action}\nTarget: ${req.target}${where}\nReason: ${req.reason ?? "policy"}`,
+      requestedSchema: {
+        type: "object",
+        properties: { approve: { type: "boolean", title: "Allow this action?", default: false } },
+        required: ["approve"],
+      },
+    });
+    return r.action === "accept" && r.content?.approve === true;
+  };
 }
 
 function decodeUtf8(bytes: Uint8Array): string | undefined {

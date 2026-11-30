@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process";
+import { release } from "node:os";
 import { describe, expect, it } from "vitest";
 import { isRetryableKubectlError, KubernetesProvider } from "../src/providers/kubernetes.js";
 import { Boxwell } from "../src/router.js";
@@ -26,8 +27,48 @@ runConformance({
   // Warm the node's image cache so the timed tests don't include pulls.
   setup: async () => {
     const p = new KubernetesProvider({ namespace: "boxwell-test" });
+    for (const image of ["alpine:3", "python:3.12-alpine", "node:24-alpine"]) await p.destroy((await p.create({ image })).id);
+  },
+});
+
+/** Kata Containers (e.g. installed with kata-deploy): every sandbox is a microVM with its own kernel. */
+const KATA = process.env.BOXWELL_KATA_RUNTIME_CLASS ?? "kata-clh-runtime-rs";
+const kataAvailable = clusterAvailable && (() => {
+  try { execSync(`kubectl get runtimeclass ${KATA}`, { stdio: "ignore", timeout: 10_000 }); return true; } catch { return false; }
+})();
+if (process.env.BOXWELL_REQUIRE_KATA && !kataAvailable) throw new Error(`BOXWELL_REQUIRE_KATA is set but RuntimeClass ${KATA} is missing`);
+
+const kata = () => new KubernetesProvider({ namespace: "boxwell-kata-test", runtimeClassName: KATA });
+runConformance({
+  label: `kubernetes + kata (${KATA})`,
+  available: kataAvailable,
+  make: kata,
+  timeoutMs: 180_000,
+  // A microVM has to boot before the pod counts as running: leave room within the lifetime.
+  lifetimeSec: 20,
+  lifetimeGraceMs: 10_000,
+  setup: async () => {
+    const p = kata();
     for (const image of ["alpine:3", "python:3.12-alpine"]) await p.destroy((await p.create({ image })).id);
   },
+});
+
+describe.skipIf(!kataAvailable)("kata: hardware isolation", () => {
+  it("reports microvm isolation and runs its own kernel", async () => {
+    const p = kata();
+    expect(p.capabilities.isolation).toBe("microvm");
+    const bw = new Boxwell({ providers: [new KubernetesProvider({ namespace: "boxwell-kata-test" }), p] });
+    const box = await bw.create({ requires: { isolation: "microvm" } });
+    try {
+      expect(box.provider).toBe(p.name);
+      const r = await box.exec("uname -r; cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true");
+      const guestKernel = r.stdout.split("\n")[0];
+      // minikube/kind run on this machine, so a container would show the host's kernel.
+      expect(guestKernel).not.toBe(release());
+    } finally {
+      await bw.destroyAll();
+    }
+  }, 180_000);
 });
 
 describe("KubernetesProvider pod spec (no cluster needed)", () => {
@@ -51,7 +92,7 @@ describe("KubernetesProvider pod spec (no cluster needed)", () => {
     expect(m.spec.containers[0].command).toEqual(["sleep", "60"]);
     expect(m.spec.containers[0].env).toEqual([{ name: "A", value: "1" }]);
     expect(m.spec.containers[0].resources.limits).toEqual({ cpu: "0.5", memory: "256Mi" });
-    expect(m.metadata.labels).toEqual({ "boxwell.io/sandbox": "1", "boxwell.io/internet": "true" });
+    expect(m.metadata.labels).toEqual({ "boxwell.io/sandbox": "1", "boxwell.io/name": "bw-test", "boxwell.io/internet": "true" });
     expect(JSON.parse(m.metadata.annotations["boxwell.io/metadata"])).toEqual({ team: "x" });
   });
 
@@ -70,6 +111,36 @@ describe("KubernetesProvider pod spec (no cluster needed)", () => {
     expect(allow.spec.podSelector.matchLabels).toEqual({ "boxwell.io/sandbox": "1", "boxwell.io/internet": "true" });
     expect(allow.spec.policyTypes).toEqual(["Egress"]);
     expect(allow.spec.egress[0].to[0].ipBlock.except).toEqual(expect.arrayContaining(["10.0.0.0/8", "169.254.0.0/16", "192.168.0.0/16"]));
+  });
+
+  it("egress allowlist: sandbox reaches only its own proxy; proxy accepts only its sandbox and reaches only public IPs", () => {
+    const [toProxy, proxyPol] = (p.egressPolicyManifest("bw-x") as any).items;
+    expect(toProxy.spec).toEqual({
+      podSelector: { matchLabels: { "boxwell.io/name": "bw-x" } },
+      policyTypes: ["Egress"],
+      egress: [{ to: [{ podSelector: { matchLabels: { "boxwell.io/egress-proxy-for": "bw-x" } } }], ports: [{ protocol: "TCP", port: 47128 }] }],
+    });
+    expect(proxyPol.spec.podSelector.matchLabels).toEqual({ "boxwell.io/egress-proxy-for": "bw-x" });
+    expect(proxyPol.spec.ingress).toEqual([{ from: [{ podSelector: { matchLabels: { "boxwell.io/name": "bw-x" } } }], ports: [{ protocol: "TCP", port: 47128 }] }]);
+    expect(proxyPol.spec.egress[0].to[0].ipBlock.except).toEqual(expect.arrayContaining(["10.0.0.0/8", "169.254.0.0/16"]));
+    for (const pol of [toProxy, proxyPol]) expect(pol.metadata.labels).toEqual({ "boxwell.io/owner": "bw-x" });
+  });
+
+  it("egress proxy pod is non-root, read-only, without capabilities or API token, and limited in lifetime", () => {
+    const m = p.egressProxyManifest("bw-x", ["pypi.org"], 300) as any;
+    expect(m.metadata).toEqual({ name: "bw-x-egress", labels: { "boxwell.io/owner": "bw-x", "boxwell.io/egress-proxy-for": "bw-x" } });
+    expect(m.metadata.labels["boxwell.io/sandbox"]).toBeUndefined(); // not listed as a sandbox
+    expect(m.spec).toMatchObject({ automountServiceAccountToken: false, enableServiceLinks: false, activeDeadlineSeconds: 300 });
+    expect(m.spec.securityContext).toMatchObject({ runAsNonRoot: true, runAsUser: 1000 });
+    const c = m.spec.containers[0];
+    expect(c.securityContext).toEqual({ allowPrivilegeEscalation: false, privileged: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } });
+    expect(c.env).toEqual(expect.arrayContaining([{ name: "BOXWELL_EGRESS_ALLOW", value: '["pypi.org"]' }]));
+    expect(c.env.find((e: any) => e.name === "BOXWELL_EGRESS_ALLOW_PRIVATE")).toBeUndefined();
+  });
+
+  it("declares egress allowlists only when it manages NetworkPolicies", () => {
+    expect(new KubernetesProvider().capabilities.egressAllowlist).toBe(true);
+    expect(new KubernetesProvider({ networkPolicies: false }).capabilities.egressAllowlist).toBe(false);
   });
 });
 

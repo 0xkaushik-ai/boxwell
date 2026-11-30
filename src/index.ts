@@ -1,5 +1,7 @@
 export * from "./types.js";
 export * from "./router.js";
+export * from "./policy.js";
+export { EGRESS_PROXY_PORT, normalizeEgressAllow, egressRuleCovered } from "./egress.js";
 export { wrapCommand, shq } from "./providers/util.js";
 export * from "./providers/docker.js";
 export * from "./providers/mock.js";
@@ -7,6 +9,6 @@ export * from "./providers/e2b.js";
 export * from "./providers/daytona.js";
 export * from "./providers/kubernetes.js";
 export { providerFromName, providerNames, PROVIDER_NAMES, type ProviderName } from "./providers/registry.js";
-export { createBoxwellMcpServer, type BoxwellMcpOptions } from "./mcp/server.js";
+export { createBoxwellMcpServer, mcpApprover, type BoxwellMcpOptions } from "./mcp/server.js";
 export { runBenchmark, toMarkdown, latencyHints, summarize, percentile } from "./bench/bench.js";
 export type { BenchReport, BenchOptions, ProviderBenchResult, Stats } from "./bench/bench.js";

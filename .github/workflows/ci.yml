@@ -68,3 +68,49 @@ jobs:
           kubectl get pods -A -o wide || true
           kubectl -n boxwell-test describe pods || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -50 || true
+
+  # MicroVM isolation: Kata Containers (Cloud Hypervisor) on minikube, using the runner's KVM.
+  kata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Enable KVM and vsock for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo modprobe vhost_vsock vhost_net
+          sudo chmod 666 /dev/kvm /dev/vhost-vsock /dev/vhost-net
+          ls -l /dev/kvm /dev/vhost-vsock
+      - name: Install minikube and kubectl
+        run: |
+          curl -fsSLo minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+          sudo install minikube /usr/local/bin/minikube && rm minikube
+          command -v kubectl || {
+            curl -fsSLo kubectl "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+            sudo install kubectl /usr/local/bin/kubectl && rm kubectl
+          }
+      - name: Start minikube (containerd + Calico)
+        run: |
+          minikube start --driver=docker --container-runtime=containerd --cni=calico --cpus=4 --memory=10240 --wait=all
+          kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
+      - name: Install Kata Containers 4.4.0 (kata-deploy)
+        run: |
+          helm install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.4.0 -n kube-system --wait --timeout 20m
+          kubectl get runtimeclass
+      - name: Kubernetes + Kata conformance
+        run: npx vitest run tests/kubernetes.test.ts
+        env:
+          BOXWELL_REQUIRE_K8S: "1"
+          BOXWELL_REQUIRE_KATA: "1"
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n boxwell-kata-test describe pods | tail -60 || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -50 || true

@@ -34,6 +34,8 @@ export interface Capabilities {
   maxLifetimeSec?: number;
   /** Isolation from the host. Undefined = unknown (never matches an isolation requirement). */
   isolation?: Isolation;
+  /** Outbound network can be limited to a domain allowlist (CreateOptions.egress), enforced outside the sandbox. */
+  egressAllowlist?: boolean;
 }
 
 /**
@@ -58,7 +60,7 @@ export interface Pricing {
 }
 
 /** Requirements a caller can put on a sandbox; matched against Capabilities. */
-export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "internet" | "ports">> & {
+export type Requirements = Partial<Pick<Capabilities, "persist" | "gpu" | "internet" | "ports" | "egressAllowlist">> & {
   /** Minimum isolation, e.g. "gvisor" for untrusted code. Stronger levels also match. */
   isolation?: Isolation;
 };
@@ -77,8 +79,15 @@ export interface CreateOptions {
   timeoutSec?: number;
   /** Resource hints; providers may round or ignore. */
   resources?: { cpu?: number; memoryMb?: number };
-  /** Whether the sandbox gets outbound network access. Defaults to false. */
+  /** Whether the sandbox gets unrestricted outbound network access. Defaults to false. */
   internet?: boolean;
+  /**
+   * Outbound network limited to these destinations, e.g. `{ allow: ["pypi.org", "*.pythonhosted.org"] }`.
+   * Entries are domains, `*.domain` for subdomains, optionally with `:port` (default ports 80 and 443).
+   * Enforced outside the sandbox by an egress proxy; HTTP(S)_PROXY is set for you. Cannot be combined
+   * with `internet: true`. Setting it implies `requires: { egressAllowlist: true }` when routing.
+   */
+  egress?: { allow: string[] };
   /** Free-form labels for tracking/billing. */
   metadata?: Record<string, string>;
   /**
@@ -142,6 +151,17 @@ export interface ProcessInfo {
   exitCode?: number;
 }
 
+/** One decision of a sandbox's egress proxy (see CreateOptions.egress). */
+export interface EgressLogEntry {
+  ts: string;
+  /** "connect" = HTTPS tunnel, "http" = plain HTTP request. */
+  kind: "connect" | "http";
+  host: string;
+  port: number;
+  allowed: boolean;
+  reason?: string;
+}
+
 /** Low-level provider adapter. One implementation per vendor. */
 export interface SandboxProvider {
   readonly name: string;
@@ -162,6 +182,8 @@ export interface SandboxProvider {
   getPortUrl?(id: string, port: number): Promise<PortUrl>;
   /** Cheap reachability check used for routing/fallback decisions. */
   healthCheck(): Promise<boolean>;
+  /** Egress proxy decisions for a sandbox created with `egress` (empty otherwise). */
+  egressLog?(id: string): Promise<EgressLogEntry[]>;
 }
 
 /** Normalized error so the router can decide whether to fall back. */
