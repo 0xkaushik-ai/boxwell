@@ -8,8 +8,8 @@
 ## Current status (2026-11-30)
 | Area | State |
 |---|---|
-| Repo | https://github.com/0xkaushik-ai/boxwell — public, MIT. Steps 18–19 **not yet committed/pushed**; new `kata` CI job unrun |
-| Verified on real engines | **Docker, Podman (CI), Kubernetes, Kubernetes + Kata microVMs** — shared 16-check conformance suite (now incl. egress) |
+| Repo | https://github.com/0xkaushik-ai/boxwell — public, MIT, **CI green on all 4 jobs** (Node 22, Node 24, Kubernetes, Kata) — `8ab566d` |
+| Verified on real engines in CI | **Docker, Podman, Kubernetes, Kubernetes + Kata microVMs** — shared 16-check conformance suite (incl. egress) |
 | Experimental (built, not verified) | gVisor (Docker / Podman / Kubernetes RuntimeClass), **E2B, Daytona** (need API keys) |
 | Security layer | Egress allowlists (enforced outside the sandbox), policy (isolation floor, internet, domain ceiling, lifetime, rules), approvals (incl. MCP prompts), JSON-lines audit log |
 | Tests | 255 total: **181 pass** locally (incl. Kubernetes + Kata on the `kata` minikube profile), 74 skip (live cloud, gVisor, local Podman); no leftovers |
@@ -23,8 +23,7 @@
 1. Share the README / announcement; talk to 5–10 people who run agents on their own infrastructure (validate the target user).
 2. Live gate: add `E2B_API_KEY` / `DAYTONA_API_KEY` to `.env`, run `npm test` (conformance runs automatically) — needs the user.
 3. Publish to npm once 2FA is enabled — needs the user.
-4. Commit + push Steps 18–19 and get the new `kata` CI job green (KVM on GitHub runners).
-5. Verify gVisor (needs `sudo` to install runsc, or the minikube gvisor addon); QEMU/Firecracker Kata classes.
+4. Verify gVisor (needs `sudo` to install runsc, or the minikube gvisor addon); QEMU/Firecracker Kata classes.
 
 ## Guiding decisions
 - **TypeScript SDK first**; hosted gateway / billing / dashboard come later.
@@ -57,8 +56,8 @@
 | 15 | Kubernetes provider (self-hosted, hardened, NetworkPolicy) | ✅ Done (2026-11-28) — verified locally + **CI job** (minikube + Calico) |
 | 16 | README repositioning + shareable announcement | ✅ Done (2026-11-28) — pushed, CI green |
 | 17 | User validation: share + talk to self-hosting agent builders | ⬜ Next |
-| 18 | MicroVM on own infra (Kata via RuntimeClass) | ✅ Done (2026-11-30) — Kata 4.4 + Cloud Hypervisor verified locally (16/16 + own-kernel check); CI job added, not yet run. gVisor still unverified |
-| 19 | Security policy: egress allowlist, audit log, approval hooks | ✅ Done (2026-11-30) — egress verified on Docker, Kubernetes and Kata; Podman in CI pending |
+| 18 | MicroVM on own infra (Kata via RuntimeClass) | ✅ Done (2026-11-30) — Kata 4.4 + Cloud Hypervisor verified locally **and in CI** (KVM runner, 43/43 k8s tests); gVisor still unverified |
+| 19 | Security policy: egress allowlist, audit log, approval hooks | ✅ Done (2026-11-30) — egress verified on Docker, Podman (CI), Kubernetes and Kata |
 | 12 | 3rd cloud provider (Modal or Vercel Sandbox) | ⬜ Deprioritised (2026-11-28) — needs keys; security/self-hosted work comes first |
 | Later | **Stage 3 — Product:** hosted gateway | ⬜ Only if users ask — gateway, accounts, metering, abuse protection, billing all missing |
 
@@ -521,6 +520,9 @@ no SA token; `CapEff: 0`. Full suite **124 pass, 70 skipped** (skipped = live cl
   "ask" → **MCP elicitation prompt** to the human; clients without elicitation get a clear denial.
 - README security example executed for real on Docker: `pip install requests` through the allowlist ✅, attacker domain 403 ✅,
   `git push` blocked (no approver) ✅, `internet: true` denied by policy ✅, audit log complete ✅.
+
+CI for `8ab566d`: all four jobs green on the first run, including the new `kata` job (Kata 4.4.0 via Helm on a GitHub runner with KVM;
+43 Kubernetes tests passed, none skipped) and Podman egress in the `test` jobs.
 
 ## How to run
 ```bash
